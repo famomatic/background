@@ -343,9 +343,10 @@ min_delta_e = 6.0         # 이 값 미만의 색 변화는 무시
 lightness_range = [0.35, 0.75]  # 흰 글씨 대비 확보용 밝기 제한
 restore_on_exit = true
 
-[integration.astur]        # §16. Astur가 감지될 때만 동작
-enabled = true
-# 연동 방식과 세부 항목은 Astur 스펙 확인 후 채운다
+[integration.astur]        # §16. 2단계 선택 연동. Astur가 감지될 때만 동작
+enabled = false
+rsb_accent = false        # RSB 상태바 강조색을 장면 색에 맞춤 (RSB 사용 시)
+# Astur 쪽에서도 ipc_enabled = true 여야 함
 
 [debug]
 time_override = ""       # 예: "2026-12-05T17:20:00+09:00"
@@ -428,9 +429,9 @@ hillview --preview --layout layouts/two-far.toml
 - ✅ 완료 기준: 시간 배속 시 강조색이 부드럽게 변하되 갱신 횟수가 제한 간격을 넘지 않음 / 종료하면 원래 강조색으로 복원 / 기능을 끄면 OS 값을 건드리지 않음
 
 ### P5.6. Astur 연동 (§16)
-- **선행: Astur 스펙 확인 (연동 방식, 제공 기능, 라이선스)**. 확인 전에는 구현하지 않음
-- `integration.rs`의 trait과 "Astur 감지, 미지원 시 비활성" 골격 먼저 구현
-- ✅ 완료 기준: Astur가 없거나 미지원 버전이어도 Hillview가 정상 동작 / 감지되면 확인된 범위의 연동이 동작
+- 1단계: Astur와 공존 검증 (바탕화면 캡처, 배경화면 교체 충돌, 전체화면 오탐) → §16.3
+- 2단계: 감지 후에만 동작하는 선택 연동 → §16.4. YASB API 프로토콜 확인 후 범위 확정
+- ✅ 완료 기준: Astur를 함께 실행해도 배경과 워크스페이스 전환 애니메이션이 깨지지 않음 / Astur가 없거나 IPC가 꺼져 있어도 Hillview가 정상 동작
 
 ### P7. macOS / Linux
 - §8.2, §8.3 구현
@@ -464,7 +465,7 @@ hillview --preview --layout layouts/two-far.toml
 | 강조색 적용 방식이 비공식이라 Windows 업데이트로 깨질 수 있음 | 기본 꺼짐, 실패 시 조용히 비활성, P5.5에서 24H2 포함 실기 검증 |
 | 강조색이 자주 바뀌면 시스템 UI가 깜빡이거나 거슬림 | 최소 갱신 간격, 색 변화 임계, 부드러운 보간 후 계단식 갱신 |
 | 비정상 종료 시 강조색이 장면 색으로 남음 | 백업을 디스크에 저장, 다음 실행 때 먼저 복원 |
-| Astur 사양 미확인 | 어댑터 격리, 미감지/미지원 시 완전 무동작, 사양 확인 전 구현 보류 |
+| Astur의 바탕화면 캡처(`PrintWindow`)가 Hillview 창과 충돌 | P5.6 1단계에서 실기 검증, 어댑터 격리, 미감지 시 완전 무동작 |
 
 ---
 
@@ -489,6 +490,7 @@ hillview --preview --layout layouts/two-far.toml
 - 후처리: OKLCH로 변환해 밝기를 `lightness_range`로 제한, 채도 하한 적용 (흰 글씨 대비 확보, 밤에도 너무 어둡지 않게)
 
 ### 15.2 갱신 정책
+- Astur/RSB의 `system` 팔레트는 Windows 강조색을 따르므로 이 기능만으로 함께 바뀐다 (§16.2). Astur는 강조색 변경 시 창 테두리 재적용을 하므로 잦은 갱신은 피한다
 - 변화량(ΔE)이 `min_delta_e` 이상이고 마지막 적용 후 `min_interval_sec`가 지났을 때만 적용
 - 그 사이에는 목표색만 부드럽게 보간해 두고 OS에는 보내지 않음
 - 일시정지(전체화면 앱, 잠금, 화면 꺼짐) 중에는 갱신하지 않음
@@ -510,38 +512,50 @@ hillview --preview --layout layouts/two-far.toml
 
 ## 16. Astur 연동 (선택 기능)
 
-> **상태: 사양 미확인.** Astur(Page011)의 연동 방식, 제공 기능, 라이선스를 아직 모른다. 이 절은 확장 지점만 정의하고, 구체 프로토콜은 확인 후 채운다. 사양을 추측해서 구현하지 않는다.
+Astur 저장소(`Page011/Astur`, 3.0)를 직접 클론해서 확인한 내용이다. 확인하지 못한 항목은 "미확인"으로 표시했다.
 
-### 16.1 원칙
-- **Astur가 지원할 때만 동작**한다. 설치되지 않았거나 미지원 버전이면 아무 일도 하지 않고, Hillview의 다른 기능에 영향이 없다
-- 연동 코드는 `core/integration.rs`의 trait 뒤에 격리해서, 다른 연동 대상도 같은 방식으로 추가할 수 있게 한다
+### 16.1 Astur는 무엇인가
+- Windows 10/11용 **타일링 윈도우 매니저** (Rust, Apache-2.0). 상태바 RSB가 함께 제공됨
+- **플러그인/확장 시스템은 없다.** 연동은 아래 외부 인터페이스를 통해서만 가능하다.
+
+### 16.2 사용 가능한 연동 지점 (코드에서 확인)
+| 지점 | 내용 | 비고 |
+|---|---|---|
+| IPC 파이프 | `\\.\pipe\<ipc_pipe>` (기본 `astur`), 한 줄 텍스트 명령 (`switch N`, `layout …`, `status`, `reload`, `help` 등) | **기본 꺼짐** (`ipc_enabled = false`). 현재 사용자만 접근. `launch`는 별도 옵트인. **명령만 받고 이벤트 구독은 없음.** `status`는 창 개수 정도만 반환 |
+| YASB용 워크스페이스 API | GlazeWM 호환, IPv4 루프백 포트 (`yasb_enabled`, `yasb_port`) | 워크스페이스 이벤트를 받을 수 있을 가능성. **프로토콜은 미확인** |
+| RSB 설정 명령 | `rsb settings set color.accent #rrggbb`, RSB 파이프 | 상태바 강조색을 프로그램에서 변경 가능. RSB를 쓸 때만 해당 |
+| `system` 팔레트 | Astur/RSB가 Windows 강조색을 따라감 | §15와 자동으로 맞물림 |
+
+### 16.3 Hillview와 부딪히는 지점
+1. **바탕화면 창 캡처**: Astur는 워크스페이스 전환 애니메이션을 위해 바탕화면 창(`WorkerW`/`Progman`)을 `0x052C`로 유도한 뒤 `PrintWindow`로 캡처한다. Hillview도 같은 창에 임베딩하므로 **GPU로 그린 자식 창이 캡처에 나오는지(검은 화면, 이전 프레임 등) 실기 확인이 필요**하다. 문제가 있으면 사용자에게 `workspace_anim = off`를 안내하거나 대안을 찾는다
+2. **배경화면 교체**: Astur의 `wallpaper_dir`, `workspace_wallpapers`는 `SPI_SETDESKWALLPAPER`로 정지 배경을 바꾼다. 기본값은 비어 있어 충돌하지 않지만, 설정되어 있으면 Hillview와 함께 쓸 수 없음을 문서화한다
+3. **전체화면 감지**: Astur의 monocle 등으로 창이 모니터를 덮으면 §8.1 전체화면 감지가 일시정지를 걸 수 있다. 의도된 동작이지만 오탐 여부를 확인한다
+4. **강조색 변경의 부작용**: Astur는 시스템 강조색 변경 시 Electron 앱 창 테두리가 덮어써지는 경쟁 상황을 따로 처리한다 (`BorderRecheck`). §15의 갱신 간격 제한이 필수인 근거
+
+### 16.4 연동 수준 (제안)
+- **1단계, 공존 (필수)**: 위 충돌 지점 확인과 문서화. Astur를 감지해도 아무것도 보내지 않음
+- **2단계, 선택 연동**: Astur 감지(IPC 파이프 연결 가능 여부, 설정 `ipc_enabled`) 후에만 동작
+  - Hillview → Astur: 필요하면 `rsb settings set color.accent`로 상태바 강조색을 장면 색에 맞춤 (§15의 OS 강조색과 별개로 선택). RSB 사용 시에만
+  - Astur → Hillview: 워크스페이스 전환 이벤트 (YASB API 프로토콜 확인 후 결정). 사용 예는 미정
+- Astur가 없거나, IPC가 꺼져 있거나, 버전이 다르면 **아무 일도 하지 않는다**
+
+### 16.5 구현 구조 (core/integration.rs)
 
 ```rust
 pub trait Integration {
     fn name(&self) -> &str;
-    /// 대상이 설치/실행 중이고 지원 버전인지 감지
-    fn detect(&mut self) -> Support;           // Supported(version) | Unsupported | Absent
+    fn detect(&mut self) -> Support;     // Supported(version) | Unsupported | Absent
     fn start(&mut self, ctx: &IntegrationCtx) -> Result<()>;
-    /// 장면 상태를 상대에 알림 (태양 고도, 시간대 구간, 팔레트 등)
     fn publish(&mut self, state: &SceneState);
-    /// 상대가 보낸 요청 (일시정지 등)
     fn poll(&mut self) -> Vec<IntegrationEvent>;
     fn stop(&mut self);
 }
 ```
+- Windows 전용 어댑터이므로 `platform/windows/` 아래에 둔다. 다른 OS는 `Absent`
+- 테스트는 가짜 파이프 서버(mock)로 한다
 
-### 16.2 확인해야 할 것 (P5.6 선행)
-- Astur가 제공하는 연동 수단 (API, 로컬 IPC, 파일, 플러그인 등)
-- 주고받을 수 있는 정보와 방향 (Hillview → Astur, Astur → Hillview)
-- 지원 버전을 감지하는 방법
-- 라이선스와 배포 조건
-
-### 16.3 후보 활용 (확인 전, 가정 아님)
-- 장면의 팔레트나 시간대를 Astur에 전달해 색을 맞추기
-- 강조색(§15)을 Astur와 공유하기
-- Astur 쪽 요청에 따라 일시정지/재개
-
-### 16.4 구현 순서
-1. trait과 `Absent` 처리 골격 (Astur 없이도 빌드, 실행, 테스트 가능)
-2. 사양 확인
-3. 확인된 범위만 어댑터로 구현, 가짜 상대(mock)로 단위 테스트
+### 16.6 남은 확인 사항
+- [ ] YASB 워크스페이스 API 프로토콜과 이벤트 종류
+- [ ] 바탕화면 캡처(`PrintWindow`)에서 Hillview 창이 어떻게 보이는지 (Windows 실기, 24H2 포함)
+- [ ] Astur 버전 감지 방법 (`status` 응답에 버전이 없음)
+- [ ] 2단계에서 실제로 필요한 연동이 무엇인지 (사용자 결정)
