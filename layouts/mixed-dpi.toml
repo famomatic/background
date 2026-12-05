@@ -1,0 +1,18 @@
+name = "mixed-dpi"
+description = "Different resolution, DPI scale and physical size"
+
+[[monitor]]
+name = "uhd"
+pos_cm = [0, 0]
+size_cm = [60, 34]
+resolution = [3840, 2160]
+scale = 1.5
+color = "#d65a54"
+
+[[monitor]]
+name = "fhd"
+pos_cm = [65, 4]
+size_cm = [52, 29]
+resolution = [1920, 1080]
+scale = 1.0
+color = "#4d99d9"

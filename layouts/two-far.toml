@@ -1,0 +1,16 @@
+name = "two-far"
+description = "Two monitors far apart horizontally (the user's real setup)"
+
+[[monitor]]
+name = "left"
+pos_cm = [0, 0]
+size_cm = [60, 34]
+resolution = [2560, 1440]
+color = "#d65a54"
+
+[[monitor]]
+name = "right"
+pos_cm = [160, 0]
+size_cm = [60, 34]
+resolution = [2560, 1440]
+color = "#4d99d9"

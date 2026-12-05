@@ -1,0 +1,9 @@
+name = "single"
+description = "One monitor"
+
+[[monitor]]
+name = "main"
+pos_cm = [0, 0]
+size_cm = [60, 34]
+resolution = [2560, 1440]
+color = "#d65a54"
