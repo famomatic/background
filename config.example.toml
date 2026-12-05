@@ -1,0 +1,52 @@
+[location]
+latitude = 37.5665
+longitude = 126.9780
+
+[scene]
+seed = 42
+view_azimuth = 180        # 바라보는 방향 (도). 180 = 남쪽
+horizontal_fov = 120      # 하늘 공간 전체가 덮는 시야각 (도)
+horizon = 0.45            # 땅 있는 모니터에서 지평선 높이 (아래에서 비율)
+wind = 1.0                # 구름 속도 배율, 음수면 반대 방향
+
+[display]
+ground_mode = "duplicate" # duplicate | split | panorama
+sky_gap = "ignore"        # ignore | physical
+fps = 30
+battery_fps = 15
+
+[audio]
+enabled = true
+sensitivity = 1.0
+day_reaction = 0.3        # 낮 시간 반응 세기 배율
+
+[[monitor]]
+id = "auto:primary"       # auto:primary, auto:secondary 또는 실제 MonitorId
+# 아래는 선택 항목. 비우면 OS 값 사용
+# pos_cm = [0, 0]
+# size_cm = [60, 34]
+# bezel_cm = 0.8
+edge_left = "ridge"       # ridge | harbor | auto
+edge_right = "harbor"
+district = "downtown"     # split 모드에서만: downtown | harbor | residential | auto
+
+[[monitor]]
+id = "auto:secondary"
+edge_left = "harbor"
+edge_right = "ridge"
+district = "harbor"
+
+[os_accent]                # §15. 기본 꺼짐 (시스템 설정을 바꾸므로 명시적으로 켠다)
+enabled = false
+source = "sky"            # sky | sun | "#rrggbb"
+min_interval_sec = 300    # 최소 갱신 간격 (실제 시간 기준, 30 미만이면 30으로 올림)
+min_delta_e = 6.0         # 이 값 미만의 색 변화는 무시 (1.0 = 겨우 구별되는 차이)
+lightness_range_dark = [0.55, 0.80]   # 다크 UI용 OKLCH 밝기 범위
+lightness_range_light = [0.40, 0.65]  # 라이트 UI용 (흰 글씨 대비 확보)
+min_chroma = 0.09         # 이보다 회색에 가까워지지 않게
+restore_on_exit = true
+
+[time]                     # §17. 정식 기능 (디버그 전용 아님)
+timezone = "system"       # "system" | IANA 이름("Asia/Seoul") | 고정 오프셋("+09:00")
+scale = 1.0               # 시간 배속. 600이면 1초에 10분. 0이면 정지
+start = ""               # 비우면 현재 시각에서 시작. 예: "2026-12-05T17:20:00" (위 timezone 기준)

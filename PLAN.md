@@ -55,7 +55,7 @@ hillview/
 │  │  ├─ audio_analysis.rs # FFT, 대역 분리, 엔벨로프, 무음 감지
 │  │  ├─ layout.rs         # 모니터 레이아웃 모델, 하늘 공간 매핑
 │  │  ├─ accent.rs         # 장면 → OS 강조색 산출 (§15)
-│  │  └─ integration.rs    # 외부 프로그램 연동 trait, Astur 어댑터 (§16)
+│  │  └─ time.rs           # TimeSource: 배속, 시간대 (§17)
 │  ├─ worldgen/            # 절차적 장면 생성 (결정적)
 │  │  ├─ city.rs           # 건물 배치, 밀도 감쇠, 랜드마크
 │  │  ├─ terrain.rs        # 산 능선, 언덕, 항구/해안선
@@ -171,6 +171,7 @@ pub trait AudioCapture {
 - 입력: 위도, 경도 (설정), 시스템 시각과 시간대
 - 알고리즘: NOAA 간이식 (적위, 균시차 → 고도, 방위각). 오프라인 동작
 - 달: 위치 + 위상 계산 (위상에 맞는 달 모양)
+- 시간 흐름은 §17의 `TimeSource`가 단일 출처이다. 태양/달, 하늘, 창문 점등, 강조색 모두 이것만 읽는다
 - 시간대 구간 (태양 고도 기준):
 
 | 구간 | 고도 | 비고 |
@@ -299,7 +300,6 @@ pub trait AudioCapture {
 [location]
 latitude = 37.5665
 longitude = 126.9780
-# timezone은 시스템 값 사용
 
 [scene]
 seed = 42
@@ -337,20 +337,18 @@ district = "harbor"
 
 [os_accent]                # §15. 기본 꺼짐 (시스템 설정을 바꾸므로 명시적으로 켠다)
 enabled = false
-source = "sky"            # sky | sun | fixed
-min_interval_sec = 300    # 최소 갱신 간격
-min_delta_e = 6.0         # 이 값 미만의 색 변화는 무시
-lightness_range = [0.35, 0.75]  # 흰 글씨 대비 확보용 밝기 제한
+source = "sky"            # sky | sun | "#rrggbb"
+min_interval_sec = 300    # 최소 갱신 간격 (실제 시간 기준, 30 미만이면 30으로 올림)
+min_delta_e = 6.0         # 이 값 미만의 색 변화는 무시 (1.0 = 겨우 구별되는 차이)
+lightness_range_dark = [0.55, 0.80]   # 다크 UI용 OKLCH 밝기 범위
+lightness_range_light = [0.40, 0.65]  # 라이트 UI용 (흰 글씨 대비 확보)
+min_chroma = 0.09         # 이보다 회색에 가까워지지 않게
 restore_on_exit = true
 
-[integration.astur]        # §16. 2단계 선택 연동. Astur가 감지될 때만 동작
-enabled = false
-rsb_accent = false        # RSB 상태바 강조색을 장면 색에 맞춤 (RSB 사용 시)
-# Astur 쪽에서도 ipc_enabled = true 여야 함
-
-[debug]
-time_override = ""       # 예: "2026-12-05T17:20:00+09:00"
-time_scale = 1.0          # 600이면 1초에 10분
+[time]                     # §17. 정식 기능 (디버그 전용 아님)
+timezone = "system"       # "system" | IANA 이름("Asia/Seoul") | 고정 오프셋("+09:00")
+scale = 1.0               # 시간 배속. 600이면 1초에 10분. 0이면 정지
+start = ""               # 비우면 현재 시각에서 시작. 예: "2026-12-05T17:20:00" (위 timezone 기준)
 ```
 
 ---
@@ -425,13 +423,13 @@ hillview --preview --layout layouts/two-far.toml
 ### P5.5. OS 강조색 동기화 (§15)
 - `accent.rs`: 하늘 램프에서 대표색 산출, 밝기 제한, 변화량 임계, 갱신 간격 제한
 - Windows `AccentSink` 구현, 원래 값 백업과 복원 (종료, 기능 끔, 비정상 종료 후 다음 실행 시)
+- `time.scale != 1` 이거나 `time.start`가 있으면 **OS에 쓰지 않음** (산출만 하고 프리뷰에 표시). 실제 시각과 다른 색을 시스템에 남기지 않기 위함
 - 프리뷰: egui 패널에 산출된 강조색 표시, 실제 OS 적용은 프리뷰에서 기본 비활성
 - ✅ 완료 기준: 시간 배속 시 강조색이 부드럽게 변하되 갱신 횟수가 제한 간격을 넘지 않음 / 종료하면 원래 강조색으로 복원 / 기능을 끄면 OS 값을 건드리지 않음
 
-### P5.6. Astur 연동 (§16)
-- 1단계: Astur와 공존 검증 (바탕화면 캡처, 배경화면 교체 충돌, 전체화면 오탐) → §16.3
-- 2단계: 감지 후에만 동작하는 선택 연동 → §16.4. YASB API 프로토콜 확인 후 범위 확정
-- ✅ 완료 기준: Astur를 함께 실행해도 배경과 워크스페이스 전환 애니메이션이 깨지지 않음 / Astur가 없거나 IPC가 꺼져 있어도 Hillview가 정상 동작
+### P5.6. Astur 공존 검증 (§16)
+- 연동 코드는 없음. 바탕화면 캡처, 배경화면 교체 충돌, 전체화면 오탐 확인 → §16.3
+- ✅ 완료 기준: Astur를 함께 실행해도 배경과 워크스페이스 전환 애니메이션이 깨지지 않음
 
 ### P7. macOS / Linux
 - §8.2, §8.3 구현
@@ -488,6 +486,7 @@ hillview --preview --layout layouts/two-far.toml
   - `sun`: 태양/달 색 (골든아워에는 주황, 밤에는 달빛)
   - `fixed`: 설정 고정색
 - 후처리: OKLCH로 변환해 밝기를 `lightness_range`로 제한, 채도 하한 적용 (흰 글씨 대비 확보, 밤에도 너무 어둡지 않게)
+- 밤에는 하늘색이 어두워 클램프하면 탁해지므로, 밝기가 하한 아래면 **색상(hue)은 유지하고 채도를 올려** 보정
 
 ### 15.2 갱신 정책
 - Astur/RSB의 `system` 팔레트는 Windows 강조색을 따르므로 이 기능만으로 함께 바뀐다 (§16.2). Astur는 강조색 변경 시 창 테두리 재적용을 하므로 잦은 갱신은 피한다
@@ -499,6 +498,9 @@ hillview --preview --layout layouts/two-far.toml
 - 강조색은 HKCU 레지스트리(`...\Explorer\Accent`의 `AccentColorMenu`, `StartColorMenu`, `...\DWM`의 `AccentColor`, `ColorizationColor` 등)에 기록하고 `WM_SETTINGCHANGE`(`ImmersiveColorSet`)를 브로드캐스트하는 방식을 후보로 한다
 - **이 방식은 문서화되지 않았고 Windows 버전에 따라 다를 수 있다.** P5.5 시작 시 Windows 11 24H2 포함 실기에서 어떤 키가 필요한지 먼저 확인한다
 - 시스템의 "배경에서 강조색 자동 선택" 옵션이 켜져 있으면 충돌하므로, 적용 전 상태를 기록하고 충돌 시 사용자에게 알린다
+- **P5.5의 첫 작업은 스파이크**: 어떤 키를 쓰면 실제로 반영되는지 Windows 10/11(24H2 포함)에서 확인. 확인 전에는 `AccentSink`를 완성하지 않는다
+- 작업표시줄/시작 메뉴 색 설정(`ColorPrevalence`)은 **건드리지 않는다.** 꺼져 있으면 강조색이 창 테두리와 앱에만 보임을 문서에 명시
+- 복원은 **현재 값이 우리가 마지막으로 쓴 값과 같을 때만** 한다. 사용자가 실행 중에 직접 바꿨다면 덮어쓰지 않고 백업만 버림
 - 적용 전 값을 `%APPDATA%/hillview/accent_backup.toml`에 저장 → 정상 종료, 기능 끔, 다음 실행 시 비정상 종료 감지 때 복원
 
 ### 15.4 사용자 제어
@@ -532,30 +534,41 @@ Astur 저장소(`Page011/Astur`, 3.0)를 직접 클론해서 확인한 내용이
 3. **전체화면 감지**: Astur의 monocle 등으로 창이 모니터를 덮으면 §8.1 전체화면 감지가 일시정지를 걸 수 있다. 의도된 동작이지만 오탐 여부를 확인한다
 4. **강조색 변경의 부작용**: Astur는 시스템 강조색 변경 시 Electron 앱 창 테두리가 덮어써지는 경쟁 상황을 따로 처리한다 (`BorderRecheck`). §15의 갱신 간격 제한이 필수인 근거
 
-### 16.4 연동 수준 (제안)
-- **1단계, 공존 (필수)**: 위 충돌 지점 확인과 문서화. Astur를 감지해도 아무것도 보내지 않음
-- **2단계, 선택 연동**: Astur 감지(IPC 파이프 연결 가능 여부, 설정 `ipc_enabled`) 후에만 동작
-  - Hillview → Astur: 필요하면 `rsb settings set color.accent`로 상태바 강조색을 장면 색에 맞춤 (§15의 OS 강조색과 별개로 선택). RSB 사용 시에만
-  - Astur → Hillview: 워크스페이스 전환 이벤트 (YASB API 프로토콜 확인 후 결정). 사용 예는 미정
-- Astur가 없거나, IPC가 꺼져 있거나, 버전이 다르면 **아무 일도 하지 않는다**
+### 16.4 결정: Astur 전용 연동은 하지 않는다
+- Astur/RSB의 `palette = system`은 Windows 강조색을 따르므로 **OS 강조색(§15)만 바꾸면 충분**하다. 코드 연동 없음
+- 사용자 안내만 문서화: Astur 설정에서 `palette = system`을 쓰면 장면 색을 따라감 (기본 `classic`은 따라가지 않음)
+- IPC, YASB API, `rsb settings` 연동은 하지 않는다. 필요해지면 §16.2를 근거로 추가
+- `integration.rs`와 `[integration.astur]` 설정은 만들지 않는다
 
-### 16.5 구현 구조 (core/integration.rs)
-
-```rust
-pub trait Integration {
-    fn name(&self) -> &str;
-    fn detect(&mut self) -> Support;     // Supported(version) | Unsupported | Absent
-    fn start(&mut self, ctx: &IntegrationCtx) -> Result<()>;
-    fn publish(&mut self, state: &SceneState);
-    fn poll(&mut self) -> Vec<IntegrationEvent>;
-    fn stop(&mut self);
-}
-```
-- Windows 전용 어댑터이므로 `platform/windows/` 아래에 둔다. 다른 OS는 `Absent`
-- 테스트는 가짜 파이프 서버(mock)로 한다
-
-### 16.6 남은 확인 사항
-- [ ] YASB 워크스페이스 API 프로토콜과 이벤트 종류
+### 16.5 남은 확인 사항
 - [ ] 바탕화면 캡처(`PrintWindow`)에서 Hillview 창이 어떻게 보이는지 (Windows 실기, 24H2 포함)
-- [ ] Astur 버전 감지 방법 (`status` 응답에 버전이 없음)
-- [ ] 2단계에서 실제로 필요한 연동이 무엇인지 (사용자 결정)
+
+---
+
+## 17. 시간 배속과 시간대 (정식 기능)
+
+### 17.1 TimeSource (core/time.rs)
+- 단일 시간 출처. 시작 시 기준점 `(실제 시작 시각, 가상 시작 시각)`을 잡고, 이후 `가상 = 가상시작 + (실제경과) × scale`
+- `scale = 1`이고 `start`가 비어 있으면 시스템 시계를 그대로 사용 (절전 복귀, 시계 보정에 따라감)
+- `scale != 1`이면 단조 시계(`Instant`)로 흘러서 시스템 시계 변경에 영향받지 않음
+- 런타임 변경(`[` `]` 키, 트레이, 설정 핫 리로드) 시 **현재 가상 시각을 유지한 채** 기준점을 다시 잡음. 배속을 바꿔도 시각이 튀지 않음
+- `scale = 0`은 정지. 음수는 허용 (역방향, 프리뷰 확인용)
+- 가상 시각은 UTC 순간(`DateTime<Utc>`)으로 보관. 시간대는 표시와 `start` 해석에만 쓴다
+
+### 17.2 시간대
+- `timezone`: `system`, IANA 이름(`chrono-tz`), 고정 오프셋(`+09:00`)
+- 태양/달 위치는 UTC 순간과 위도/경도로 계산하므로 **시간대 설정은 태양 위치를 바꾸지 않는다.** 시간대가 영향을 주는 것: `start` 해석, 디버그 패널/트레이의 시각 표시, 날짜 경계 표시
+- 잘못된 이름은 `system`으로 대체하고 경고를 로그와 설정 오류 표시에 남김
+
+### 17.3 배속과 다른 기능
+- 하늘, 조명, 창문 점등, 달 위상: 가상 시각을 따라감
+- 구름과 풀 흔들림 같은 **연속 움직임은 실제 시간**으로 흐름 (배속에 따라 폭주하지 않게). 단 `scale = 0`이어도 구름은 움직임
+- 조명 패스 갱신 조건(고도 0.1° 변화)은 배속이 커도 그대로 유효. 프레임당 상한을 둠
+- 오디오 반응은 실제 시간
+- OS 강조색은 `scale != 1`일 때 쓰지 않음 (§15)
+- 프리뷰 단축키 `[` `]`는 배속 조절, `T`는 가상 시각 입력, 모두 `TimeSource` API를 호출
+
+### 17.4 완료 기준
+- 같은 `start`, 같은 `scale`이면 어느 실행에서든 같은 시각 열이 나옴 (테스트 가능한 가짜 시계 주입)
+- 배속 변경 전후로 가상 시각이 연속
+- 시간대를 바꿔도 태양 고도는 그대로
