@@ -7,6 +7,23 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
 }
 
+/// The wgpu instance for a wallpaper window. On Windows it is DX12 only: a Vulkan
+/// swapchain on a child of the desktop layer is never composited (verified on
+/// 24H2), a DX12 one is. Elsewhere wgpu picks.
+pub fn desktop_instance() -> wgpu::Instance {
+    #[cfg(windows)]
+    {
+        wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        wgpu::Instance::default()
+    }
+}
+
 impl Gpu {
     /// `compatible_surface` is needed for a window; `None` renders offscreen.
     pub fn new(compatible_surface: Option<&wgpu::Surface<'_>>) -> Result<Arc<Gpu>, String> {

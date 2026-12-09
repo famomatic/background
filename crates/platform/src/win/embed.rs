@@ -1,6 +1,6 @@
 use crate::RectI;
 use windows::core::{w, BOOL};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, ScreenToClient, HDC, HMONITOR, MONITORINFO,
 };
@@ -8,6 +8,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
     IsWindowVisible, SendMessageTimeoutW, SetParent, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SMTO_NORMAL,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_CHILD, WS_CLIPSIBLINGS, WS_POPUP,
+    GWL_EXSTYLE, LWA_ALPHA, SetLayeredWindowAttributes, SystemParametersInfoW, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER,
+    WS_EX_LAYERED,
 };
 
 /// Which window layout the shell is using.
@@ -61,6 +63,26 @@ pub fn find_desktop_parent() -> Result<DesktopParent, String> {
             return Ok(DesktopParent { hwnd, structure: Structure::ProgmanChild });
         }
         Err("no WorkerW found in either layout; run `embed-spike --dump` and report the output".into())
+    }
+}
+
+/// Like [`attach`] for a window made by another library (e.g. winit), given as a
+/// raw `HWND` value. The wallpaper WorkerW is layered, so the child must be
+/// layered too or it is never composited (verified on 24H2).
+pub fn attach_hwnd(hwnd: isize, parent: &DesktopParent, monitor: RectI) -> Result<(), String> {
+    let window = HWND(hwnd as *mut core::ffi::c_void);
+    unsafe {
+        let ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        SetWindowLongPtrW(window, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+        SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA).map_err(|e| format!("SetLayeredWindowAttributes: {e}"))?;
+    }
+    attach(window, parent, monitor)
+}
+
+/// Makes Explorer repaint the real wallpaper after our windows are gone.
+pub fn refresh_wallpaper() {
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, None, SPIF_UPDATEINIFILE);
     }
 }
 

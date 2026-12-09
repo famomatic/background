@@ -6,6 +6,6 @@ pub mod monitors;
 pub mod offscreen;
 pub mod shaders;
 
-pub use gpu::Gpu;
+pub use gpu::{desktop_instance, Gpu};
 pub use monitors::MonitorsPass;
 pub use shaders::ShaderFile;

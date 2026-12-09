@@ -1,5 +1,7 @@
 mod cli;
 mod common;
+#[cfg(windows)]
+mod desktop;
 mod preview;
 mod shot;
 
@@ -19,8 +21,17 @@ fn main() {
         shot::run(&args, &out)
     } else if args.preview {
         preview::run(args)
+    } else if args.desktop {
+        #[cfg(windows)]
+        {
+            desktop::run(args)
+        }
+        #[cfg(not(windows))]
+        {
+            Err("--desktop is Windows only for now; use --preview".to_string())
+        }
     } else {
-        Err("desktop embedding is not implemented yet (P5); use --preview".into())
+        Err("pass --preview or --desktop".into())
     };
     if let Err(e) = result {
         eprintln!("error: {e}");

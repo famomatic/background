@@ -14,3 +14,6 @@ hillview-render = { path = "../render" }
 wgpu = "31"
 winit = "0.30"
 png = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+hillview-platform = { path = "../platform" }

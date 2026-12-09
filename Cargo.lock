@@ -619,6 +619,7 @@ name = "hillview"
 version = "0.1.0"
 dependencies = [
  "hillview-core",
+ "hillview-platform",
  "hillview-render",
  "png",
  "wgpu",

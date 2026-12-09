@@ -7,7 +7,7 @@ Dynamic wallpaper: a cartoon city seen from a hill. See [PLAN.md](PLAN.md).
 | Phase | State |
 |---|---|
 | P0 skeleton, preview, shader hot reload, config | done (verified on Linux with software Vulkan) |
-| P0 Windows desktop embedding | spike works on 24H2 (needs `WS_EX_LAYERED` on the child window); wgpu surface on it not yet tried |
+| P0 Windows desktop embedding | **works on 24H2** with wgpu: `hillview --desktop` (needs `WS_EX_LAYERED` on the child window and the DX12 backend; Vulkan is not composited). Not yet: DPI/hotplug/Explorer restart (P5) |
 | Time scale + time zone, sun, accent-colour logic | done in `hillview-core` (unit tested) |
 | Writing the OS accent colour on Windows | not written; run `tools/accent-spike.ps1` first (PLAN §15.3) |
 | P1 sky and clouds | next |
@@ -26,6 +26,10 @@ the change is picked up (a broken shader keeps the previous one and prints the e
 
 Config is read from `%APPDATA%\hillview\config.toml` (Linux: `~/.config/hillview/config.toml`);
 see `config.example.toml`.
+
+Desktop mode (Windows): `cargo run -p hillview -- --desktop --seconds 20` puts one wgpu window
+per monitor behind the icons, flat colours with a slow pulse. It cannot be closed by keyboard;
+it stops after `--seconds` (0 = until killed).
 
 ## Windows checks that need your machine
 

@@ -3,6 +3,8 @@ use std::path::PathBuf;
 #[derive(Debug, Default, PartialEq)]
 pub struct Args {
     pub preview: bool,
+    pub desktop: bool,
+    pub seconds: Option<u32>,
     pub layout: Option<PathBuf>,
     pub config: Option<PathBuf>,
     pub shader_dir: Option<PathBuf>,
@@ -14,8 +16,11 @@ pub struct Args {
 pub const USAGE: &str = "\
 hillview --preview [--layout FILE] [--config FILE] [--shader-dir DIR]
          [--screenshot OUT.png [--size WxH]]
+hillview --desktop [--seconds N]
 
-  --preview        run in an ordinary window (desktop embedding comes in P5)
+  --preview        run in an ordinary window
+  --desktop        Windows only: one wgpu window per monitor behind the desktop icons (P0 spike)
+  --seconds N      with --desktop: stop after N seconds (default 20, 0 = run until killed)
   --layout FILE    virtual monitor layout (default: layouts/single.toml)
   --config FILE    config.toml (default: the per-user config folder)
   --shader-dir DIR load WGSL from here and reload on change (default: ./shaders if present)
@@ -32,6 +37,8 @@ pub fn parse<I: IntoIterator<Item = String>>(it: I) -> Result<Args, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--preview" => a.preview = true,
+            "--desktop" => a.desktop = true,
+            "--seconds" => a.seconds = Some(value(&mut it, &arg)?.parse().map_err(|_| "bad --seconds")?),
             "--layout" => a.layout = Some(value(&mut it, &arg)?.into()),
             "--config" => a.config = Some(value(&mut it, &arg)?.into()),
             "--shader-dir" => a.shader_dir = Some(value(&mut it, &arg)?.into()),
