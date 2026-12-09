@@ -10,7 +10,7 @@ use crate::moon::moon_position;
 use crate::palette::{self, Rgb};
 use crate::sun::sun_position;
 use crate::weather::{Precip, WeatherState};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Timelike, Utc};
 
 /// How the gaps between monitors count for the sky (`display.sky_gap`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +163,8 @@ pub struct SkyFrame {
     /// Degrees of elevation per cm, for the sky gradient.
     pub deg_per_cm_v: f32,
     pub width: f32,
+    /// Crepuscular rays from the sun, 0..1 (strongest with a low sun).
+    pub sun_rays: f32,
     pub light: GroundLight,
 }
 
@@ -183,6 +185,9 @@ pub struct GroundLight {
     pub sky: Rgb,
     /// Fog density 0..1: pulls the haze in so even near things fade.
     pub fog: f32,
+    /// Fraction of the windows that are lit, 0..1 (PLAN P3): each window has a fixed random rank
+    /// and is on when its rank is below this.
+    pub windows: f32,
 }
 
 /// Cloud drift in cm per second at `wind = 1`.
@@ -211,6 +216,13 @@ impl SkyFrame {
         let moon_vis = smoothstep(-3.0, 2.0, moon.elevation as f32) * (1.0 - 0.85 * daylight);
         let sun_vis = smoothstep(-6.0, -0.5, el as f32);
 
+        // Windows light up through the blue hour, and thin out late at night (local solar time).
+        let solar = (now.hour() as f64 + now.minute() as f64 / 60.0 + lon / 15.0).rem_euclid(24.0);
+        let since_evening = (solar - 20.0).rem_euclid(24.0) as f32;
+        let late = smoothstep(2.0, 5.0, since_evening) * (1.0 - smoothstep(9.0, 10.0, since_evening));
+        let windows = smoothstep(4.0, -6.0, el as f32) * (1.0 - 0.6 * late);
+        let sun_rays = smoothstep(28.0, 8.0, el as f32) * smoothstep(-5.0, 1.0, el as f32);
+
         let wind = cfg.scene.wind * WIND_CM_PER_SEC * real_seconds;
         // Sun direction in the viewer's frame. Facing the sun puts it behind the scene (z < 0).
         let d_az = ((sun.azimuth - space.view_azimuth + 540.0).rem_euclid(360.0) - 180.0).to_radians();
@@ -226,6 +238,7 @@ impl SkyFrame {
             haze: horizon,
             sky: Rgb::new((zenith.r + horizon.r) / 2.0, (zenith.g + horizon.g) / 2.0, (zenith.b + horizon.b) / 2.0),
             fog: 0.0,
+            windows,
         };
         SkyFrame {
             sun: Body { x: sx, y: sy, visible: sun_vis },
@@ -245,6 +258,7 @@ impl SkyFrame {
             wind_offset: wind.rem_euclid(space.width as f64) as f32,
             deg_per_cm_v: space.deg_per_cm_v as f32,
             width: space.width,
+            sun_rays,
             light,
         }
     }
@@ -280,6 +294,8 @@ impl SkyFrame {
         l.haze = self.horizon;
         l.sky = Rgb::new((self.zenith.r + self.horizon.r) / 2.0, (self.zenith.g + self.horizon.g) / 2.0, (self.zenith.b + self.horizon.b) / 2.0);
         l.fog = fog;
+        l.windows = l.windows.max(0.3 * o);
+        self.sun_rays *= (1.0 - 0.7 * o) * (1.0 - fog);
     }
 }
 
@@ -434,5 +450,22 @@ mod tests {
         let mut fog = base.clone();
         fog.apply_weather(&WeatherState::preset("fog").unwrap());
         assert!(fog.light.fog > 0.8 && base.light.fog == 0.0);
+    }
+
+    #[test]
+    fn windows_light_at_dusk_and_thin_out_late() {
+        let cfg = Config::default(); // Seoul
+        let space = SkySpace::new(&[mon(0.0, 0.0)], &scene(), SkyGap::Ignore);
+        let at = |t: &str| SkyFrame::compute(&space, &cfg, utc(t), 0.0);
+        // Times are UTC; Seoul is UTC+9 (solar time about +8.5).
+        let noon = at("2026-12-10T03:00:00Z").light.windows;
+        let dusk = at("2026-12-10T10:30:00Z").light.windows; // 19:30 local
+        let late = at("2026-12-10T17:30:00Z").light.windows; // 02:30 local
+        assert_eq!(noon, 0.0);
+        assert!(dusk > 0.9, "{dusk}");
+        assert!(late < dusk * 0.6 && late > 0.2, "{late}");
+        // Rays only with a low sun.
+        assert!(at("2026-12-10T08:00:00Z").sun_rays > 0.5, "17:00 local, sun just above the horizon");
+        assert_eq!(at("2026-12-10T03:00:00Z").sun_rays, 0.0);
     }
 }

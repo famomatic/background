@@ -249,7 +249,7 @@ impl SkyPass {
             sun: [frame.sun.x, frame.sun.y, frame.sun.visible, 0.0],
             moon: [frame.moon.x, frame.moon.y, frame.moon.visible, frame.moon_phase],
             zenith: rgb4(frame.zenith, 0.0),
-            horizon: rgb4(frame.horizon, 0.0),
+            horizon: rgb4(frame.horizon, frame.sun_rays),
             glow: rgb4(frame.glow, frame.glow_strength),
             sun_col: rgb4(frame.sun_color, 0.0),
             cloud_lit: rgb4(frame.cloud_lit, 0.0),
@@ -343,7 +343,7 @@ impl SkyPass {
         let shift_slot = 4 * 10 + 3; // dims.w: scroll since the last redraw, set per frame
         a.iter().zip(b).enumerate().any(|(i, (x, y))| match i {
             0..=2 => false,
-            _ if i == shift_slot => false,
+            _ if i == shift_slot || i == 4 * 4 + 3 => false, // shift, and god rays (not in the cloud layer)
             _ if i == wind_slot => (x - y).abs() >= CLOUD_WIND_STEP,
             _ => (x - y).abs() > CLOUD_EPS,
         })

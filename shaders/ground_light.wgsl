@@ -8,7 +8,7 @@ struct Light {
     ambient: vec4<f32>,  // shaded colour
     haze: vec4<f32>,     // horizon haze
     sky: vec4<f32>,      // colour of the sky seen in glass
-    misc: vec4<f32>,     // x: outline strength, y: haze strength, z: fog density, w: unused
+    misc: vec4<f32>,     // x: outline strength, y: haze strength, z: fog density, w: fraction of windows lit
 };
 
 @group(0) @binding(0) var g_mat: texture_2d<u32>;
@@ -89,6 +89,26 @@ fn load_depth(p: vec2<i32>, dims: vec2<i32>) -> f32 {
     return textureLoad(g_depth, q, 0).r;
 }
 
+// Colour of a lit window: mostly warm, some white, a few cool; each with its own brightness.
+fn window_color(id: f32) -> vec3<f32> {
+    let h = fract(id * 13.71 + 0.31);
+    let warm = vec3<f32>(1.0, 0.78, 0.42);
+    let white = vec3<f32>(1.0, 0.93, 0.78);
+    let cool = vec3<f32>(0.72, 0.86, 1.0);
+    var c = mix(warm, white, smoothstep(0.35, 0.7, h));
+    c = mix(c, cool, smoothstep(0.88, 0.98, h));
+    return c * (0.65 + 0.35 * fract(id * 5.17 + 0.6));
+}
+
+// Light given off by the window at `p` (0 where there is none or it is off).
+fn window_emit(p: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
+    let m = load_mat(p, dims);
+    if ((m >> 4u) != 3u) { return vec3<f32>(0.0); }
+    let em = textureLoad(g_emis, p, 0).rg;
+    if (em.x < 0.1 || em.y >= L.misc.w) { return vec3<f32>(0.0); }
+    return window_color(em.y) * em.x * (0.45 + 0.55 * load_depth(p, dims));
+}
+
 // Shades one pixel. Returns rgb and coverage (0 = sky).
 fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     let m = load_mat(p, dims);
@@ -125,6 +145,10 @@ fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     let luma = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
     col = mix(col, vec3<f32>(luma), fog * 0.35);
     col = mix(col, L.haze.rgb, fog);
+    // Lit windows shine through the haze.
+    if (kind == 3u && em.x > 0.1 && em.y < L.misc.w) {
+        col = mix(col, window_color(em.y) * (0.9 + 0.2 * depth), clamp(em.x, 0.0, 1.0) * 0.92 * (1.0 - 0.5 * fog));
+    }
 
     // Outline: a thin dark line where a nearer surface meets something farther or different.
     var edge = false;
@@ -184,4 +208,29 @@ fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
     if (cov < 0.001) { return vec4<f32>(0.0); }
     return vec4<f32>(acc / cov, cov / 9.0);
+}
+
+// Window glow (bloom), half size into mip 1 of the lit texture: a tight halo and a wide one.
+@fragment
+fn fs_glow(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let dims = vec2<i32>(textureDimensions(g_mat));
+    let c = vec2<i32>(frag.xy) * 2 + vec2<i32>(1);
+    var near = vec3<f32>(0.0);
+    var far = vec3<f32>(0.0);
+    var wn = 0.0;
+    var wf = 0.0;
+    for (var y = -3; y <= 3; y = y + 1) {
+        for (var x = -3; x <= 3; x = x + 1) {
+            let o = vec2<i32>(x, y);
+            let r2 = f32(x * x + y * y);
+            let w1 = exp(-r2 * 0.5);
+            let w2 = exp(-r2 * 0.14);
+            wn = wn + w1;
+            wf = wf + w2;
+            near = near + window_emit(c + o * 2, dims) * w1;
+            far = far + window_emit(c + o * 4, dims) * w2;
+        }
+    }
+    let g = near / wn * 0.9 + far / wf * 0.8;
+    return vec4<f32>(min(g, vec3<f32>(0.85)), 1.0);
 }

@@ -8,7 +8,7 @@ struct Globals {
     sun: vec4<f32>,      // x, y (cm), visible, -
     moon: vec4<f32>,     // x, y (cm), visible, phase 0..1
     zenith: vec4<f32>,
-    horizon: vec4<f32>,
+    horizon: vec4<f32>,  // rgb, god-ray strength
     glow: vec4<f32>,     // rgb, strength
     sun_col: vec4<f32>,
     cloud_lit: vec4<f32>,
@@ -223,10 +223,24 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
     let cl = textureSampleLevel(clouds, lit_s, i.uv + vec2<f32>(g.dims.w / i.sky.z, 0.0), 0.0);
     col = col * (1.0 - cl.a) + cl.rgb;
 
+    // God rays: streaks fanning out of a low sun, thinner where cloud is thick.
+    if (g.horizon.w > 0.001 && g.sun.z > 0.001) {
+        let dp = pos - g.sun.xy;
+        let dist = length(dp);
+        let a = atan2(dp.y, dp.x) / 6.2831853 + 0.5 + g.win.z * 0.0006;
+        let n1 = vnoise(vec2<f32>(a * 36.0, 1.0), 36);
+        let n2 = vnoise(vec2<f32>(a * 90.0, 5.0), 90);
+        let streak = smoothstep(0.38, 0.95, n1 * 0.65 + n2 * 0.35);
+        let fall = exp(-dist / 48.0) / (1.0 + dist * 0.025);
+        col = col + g.glow.rgb * streak * fall * g.horizon.w * g.sun.z * 0.55 * (1.0 - 0.75 * cl.a);
+    }
+
     // Ground: the baked and lit scene on monitors that hold the horizon; a flat fill elsewhere.
     if (i.flags.x > 0.5) {
         let gl = textureSampleLevel(lit, lit_s, i.uv, 0.0);
         col = mix(col, gl.rgb, gl.a);
+        // Window bloom (mip 1 of the lit texture).
+        col = col + textureSampleLevel(lit, lit_s, i.uv, 1.0).rgb;
     } else {
         let ground = mix(g.horizon.rgb * 0.32, g.zenith.rgb * 0.25, 0.4);
         col = mix(col, ground, 1.0 - smoothstep(-px, px, pos.y));

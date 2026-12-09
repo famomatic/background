@@ -45,7 +45,10 @@ fn c4(c: Rgb, w: f32) -> [f32; 4] {
 struct Target {
     size: (u32, u32),
     rev: u64,
+    /// The whole `lit` texture: mip 0 is the lit ground, mip 1 the window glow (half size).
     lit_view: wgpu::TextureView,
+    lit_mip0: wgpu::TextureView,
+    glow_mip: wgpu::TextureView,
     light_bg: wgpu::BindGroup,
     light_buf: wgpu::Buffer,
     last: Option<GroundLight>,
@@ -58,16 +61,21 @@ pub struct GroundPass {
     light_shader: ShaderFile,
     bake_pipeline: wgpu::RenderPipeline,
     light_pipeline: wgpu::RenderPipeline,
+    glow_pipeline: wgpu::RenderPipeline,
     light_layout: wgpu::BindGroupLayout,
     targets: Vec<Option<Target>>,
     pub last_error: Option<String>,
 }
 
 fn tex(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    tex_mips(gpu, label, size, format, usage, 1)
+}
+
+fn tex_mips(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages, mips: u32) -> wgpu::Texture {
     gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d { width: size.0.max(1), height: size.1.max(1), depth_or_array_layers: 1 },
-        mip_level_count: 1,
+        mip_level_count: mips,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
@@ -118,8 +126,9 @@ impl GroundPass {
             ],
         });
         let bake_pipeline = build_bake(&gpu, &bake_shader.source())?;
-        let light_pipeline = build_light(&gpu, &light_layout, &light_shader.source())?;
-        Ok(Self { gpu, bake_shader, light_shader, bake_pipeline, light_pipeline, light_layout, targets: Vec::new(), last_error: None })
+        let light_pipeline = build_light(&gpu, &light_layout, &light_shader.source(), "fs")?;
+        let glow_pipeline = build_light(&gpu, &light_layout, &light_shader.source(), "fs_glow")?;
+        Ok(Self { gpu, bake_shader, light_shader, bake_pipeline, light_pipeline, glow_pipeline, light_layout, targets: Vec::new(), last_error: None })
     }
 
     /// Rebuilds a pipeline when its shader file changed; a broken edit keeps the old one.
@@ -137,9 +146,13 @@ impl GroundPass {
             }
         }
         if let Some(src) = self.light_shader.poll_changed() {
-            match build_light(&self.gpu, &self.light_layout, &src) {
-                Ok(p) => {
+            let src = src;
+            match build_light(&self.gpu, &self.light_layout, &src, "fs")
+                .and_then(|p| build_light(&self.gpu, &self.light_layout, &src, "fs_glow").map(|g| (p, g)))
+            {
+                Ok((p, g)) => {
                     self.light_pipeline = p;
+                    self.glow_pipeline = g;
                     self.last_error = None;
                     changed = true;
                 }
@@ -180,7 +193,7 @@ impl GroundPass {
         let same = t.last.is_some_and(|p| {
             let dot = p.sun_dir[0] * l.sun_dir[0] + p.sun_dir[1] * l.sun_dir[1] + p.sun_dir[2] * l.sun_dir[2];
             let dc = |a: Rgb, b: Rgb| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs());
-            dot > 0.999_998 && dc(p.key, l.key) < 0.004 && dc(p.ambient, l.ambient) < 0.004 && dc(p.haze, l.haze) < 0.004 && (p.fog - l.fog).abs() < 0.01
+            dot > 0.999_998 && dc(p.key, l.key) < 0.004 && dc(p.ambient, l.ambient) < 0.004 && dc(p.haze, l.haze) < 0.004 && (p.fog - l.fog).abs() < 0.01 && (p.windows - l.windows).abs() < 0.01
         });
         if same && !t.dirty {
             return;
@@ -191,7 +204,7 @@ impl GroundPass {
             ambient: c4(l.ambient, 0.0),
             haze: c4(l.haze, 0.0),
             sky: c4(l.sky, 0.0),
-            misc: [0.55 * (1.0 - 0.6 * l.fog), 0.85 + 0.15 * l.fog, l.fog, 0.0],
+            misc: [0.55 * (1.0 - 0.6 * l.fog), 0.85 + 0.15 * l.fog, l.fog, l.windows],
         };
         self.gpu.queue.write_buffer(&t.light_buf, 0, bytemuck::bytes_of(&u));
         let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("ground light") });
@@ -199,7 +212,7 @@ impl GroundPass {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ground light"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.lit_view,
+                    view: &t.lit_mip0,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
@@ -209,6 +222,24 @@ impl GroundPass {
             pass.set_pipeline(&self.light_pipeline);
             pass.set_bind_group(0, &t.light_bg, &[]);
             pass.draw(0..3, 0..1);
+        }
+        {
+            // Window glow at half size, into mip 1 (nothing to do while no window is lit).
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ground glow"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.glow_mip,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            if l.windows > 0.01 {
+                pass.set_pipeline(&self.glow_pipeline);
+                pass.set_bind_group(0, &t.light_bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
         self.gpu.queue.submit(Some(enc.finish()));
         t.last = Some(*l);
@@ -222,9 +253,13 @@ impl GroundPass {
         let depth = tex(gpu, "g depth", size, DEPTH_FORMAT, rt);
         let normal = tex(gpu, "g normal", size, NORMAL_FORMAT, rt);
         let emis = tex(gpu, "g emissive", size, EMISSIVE_FORMAT, rt);
-        let lit = tex(gpu, "lit ground", size, LIT_FORMAT, rt);
+        let lit = tex_mips(gpu, "lit ground", size, LIT_FORMAT, rt, 2);
         let views: Vec<wgpu::TextureView> = [&mat, &depth, &normal, &emis].iter().map(|t| t.create_view(&Default::default())).collect();
         let lit_view = lit.create_view(&Default::default());
+        let one_mip = |m: u32| {
+            lit.create_view(&wgpu::TextureViewDescriptor { base_mip_level: m, mip_level_count: Some(1), ..Default::default() })
+        };
+        let (lit_mip0, glow_mip) = (one_mip(0), one_mip(1));
 
         let vbuf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ground vertices"),
@@ -272,7 +307,7 @@ impl GroundPass {
             ],
         });
         // The G-buffer textures live on inside the bind group.
-        Target { size, rev, lit_view, light_bg, light_buf, last: None, dirty: true }
+        Target { size, rev, lit_view, lit_mip0, glow_mip, light_bg, light_buf, last: None, dirty: true }
     }
 }
 
@@ -323,7 +358,7 @@ fn build_bake(gpu: &Gpu, wgsl: &str) -> Result<wgpu::RenderPipeline, String> {
     }
 }
 
-fn build_light(gpu: &Gpu, layout: &wgpu::BindGroupLayout, wgsl: &str) -> Result<wgpu::RenderPipeline, String> {
+fn build_light(gpu: &Gpu, layout: &wgpu::BindGroupLayout, wgsl: &str, entry: &str) -> Result<wgpu::RenderPipeline, String> {
     let device = &gpu.device;
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -341,7 +376,7 @@ fn build_light(gpu: &Gpu, layout: &wgpu::BindGroupLayout, wgsl: &str) -> Result<
         vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
         fragment: Some(wgpu::FragmentState {
             module: &module,
-            entry_point: Some("fs"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[Some(LIT_FORMAT.into())],
         }),
