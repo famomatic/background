@@ -1,5 +1,10 @@
 //! P0 spike: put a solid-colour window behind the desktop icons, one per
-//! monitor. UNVERIFIED on real Windows (written without access to one).
+//! monitor. Verified on Windows 11 24H2 (Progman-child WorkerW layout).
+//!
+//! A plain child window of the wallpaper WorkerW is never composited there:
+//! the WorkerW is WS_EX_LAYERED, and Wallpaper Engine's children are LAYERED too.
+//! Hence WS_EX_LAYERED + SetLayeredWindowAttributes below. Real wgpu windows
+//! should be created the same way (PLAN §8.1).
 //!
 //!   embed-spike [--seconds N] [--dump]
 //!
@@ -68,7 +73,7 @@ fn main() {
             };
             RegisterClassW(&class);
             let hwnd = CreateWindowExW(
-                WS_EX_NOACTIVATE,
+                WS_EX_NOACTIVATE | WS_EX_LAYERED,
                 PCWSTR(name.as_ptr()),
                 w!("Hillview spike"),
                 WS_POPUP,
@@ -82,6 +87,7 @@ fn main() {
                 None,
             )
             .expect("CreateWindowExW");
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
             match embed::attach(hwnd, &parent, rect) {
                 Ok(()) => println!("monitor {i}: attached at {:?}", rect),
                 Err(e) => eprintln!("monitor {i}: {e}"),

@@ -7,7 +7,7 @@ Dynamic wallpaper: a cartoon city seen from a hill. See [PLAN.md](PLAN.md).
 | Phase | State |
 |---|---|
 | P0 skeleton, preview, shader hot reload, config | done (verified on Linux with software Vulkan) |
-| P0 Windows desktop embedding | **written, not yet run on Windows** |
+| P0 Windows desktop embedding | spike works on 24H2 (needs `WS_EX_LAYERED` on the child window); wgpu surface on it not yet tried |
 | Time scale + time zone, sun, accent-colour logic | done in `hillview-core` (unit tested) |
 | Writing the OS accent colour on Windows | not written; run `tools/accent-spike.ps1` first (PLAN §15.3) |
 | P1 sky and clouds | next |
