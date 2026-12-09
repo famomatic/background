@@ -2,6 +2,8 @@
 pub mod accent;
 pub mod config;
 pub mod layout;
+pub mod moon;
 pub mod palette;
+pub mod sky;
 pub mod sun;
 pub mod time;

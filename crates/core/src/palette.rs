@@ -141,18 +141,70 @@ pub const SKY_HORIZON: &[(f32, u32)] = &[
     (40.0, 0x7db6ea),  // day: clear blue
 ];
 
-/// Sky colour near the horizon for a sun elevation, blended in OKLab.
-pub fn sky_horizon(elevation: f64) -> Rgb {
+/// Sky colour straight overhead.
+pub const SKY_ZENITH: &[(f32, u32)] = &[
+    (-18.0, 0x03050f),
+    (-12.0, 0x0a1030),
+    (-6.0, 0x1d2a62),
+    (-1.0, 0x3b4a86),
+    (1.0, 0x405e9e),
+    (6.0, 0x3b6fb0),
+    (15.0, 0x2f74c0),
+    (40.0, 0x2a6cb8),
+];
+
+/// Halo around the sun (and the warm band along the horizon at dusk).
+pub const SKY_GLOW: &[(f32, u32)] = &[
+    (-14.0, 0x20245a),
+    (-8.0, 0x5a4a9a),
+    (-3.0, 0xd0587a),
+    (0.0, 0xff7a3c),
+    (4.0, 0xffb06a),
+    (12.0, 0xffe0a8),
+    (40.0, 0xfff6dc),
+];
+
+/// Lit side of the clouds (faces the sun).
+pub const CLOUD_LIT: &[(f32, u32)] = &[
+    (-18.0, 0x2a3262),
+    (-10.0, 0x4a4a86),
+    (-4.0, 0xc4708c),
+    (0.0, 0xffa070),
+    (5.0, 0xffcf9c),
+    (15.0, 0xfff1dc),
+    (40.0, 0xffffff),
+];
+
+/// Shaded side of the clouds: cool blue-grey.
+pub const CLOUD_SHADE: &[(f32, u32)] = &[
+    (-18.0, 0x0a1030),
+    (-10.0, 0x161c46),
+    (-4.0, 0x3a3a78),
+    (0.0, 0x56578e),
+    (5.0, 0x6e82ae),
+    (15.0, 0x8aa2c8),
+    (40.0, 0x90a8cc),
+];
+
+/// 0 = no light, 1 = full daylight, by sun elevation.
+pub const DAYLIGHT: &[(f32, f32)] = &[(-12.0, 0.0), (-4.0, 0.25), (0.0, 0.55), (6.0, 0.9), (20.0, 1.0)];
+
+/// Strength of the glow around the sun by elevation.
+pub const GLOW_STRENGTH: &[(f32, f32)] =
+    &[(-14.0, 0.0), (-8.0, 0.25), (-3.0, 0.7), (0.0, 1.0), (6.0, 0.8), (20.0, 0.45), (40.0, 0.35)];
+
+/// Interpolates a colour table in OKLab; clamped at both ends.
+pub fn ramp(table: &[(f32, u32)], elevation: f64) -> Rgb {
     let el = elevation as f32;
-    let first = SKY_HORIZON[0];
-    let last = SKY_HORIZON[SKY_HORIZON.len() - 1];
+    let first = table[0];
+    let last = table[table.len() - 1];
     if el <= first.0 {
         return Rgb::from_hex(first.1);
     }
     if el >= last.0 {
         return Rgb::from_hex(last.1);
     }
-    for w in SKY_HORIZON.windows(2) {
+    for w in table.windows(2) {
         let (a, b) = (w[0], w[1]);
         if el <= b.0 {
             let t = (el - a.0) / (b.0 - a.0);
@@ -160,6 +212,26 @@ pub fn sky_horizon(elevation: f64) -> Rgb {
         }
     }
     Rgb::from_hex(last.1)
+}
+
+/// Interpolates a scalar table linearly; clamped at both ends.
+pub fn ramp_scalar(table: &[(f32, f32)], elevation: f64) -> f32 {
+    let el = elevation as f32;
+    if el <= table[0].0 {
+        return table[0].1;
+    }
+    for w in table.windows(2) {
+        if el <= w[1].0 {
+            let t = (el - w[0].0) / (w[1].0 - w[0].0);
+            return w[0].1 + (w[1].1 - w[0].1) * t;
+        }
+    }
+    table[table.len() - 1].1
+}
+
+/// Sky colour near the horizon for a sun elevation, blended in OKLab.
+pub fn sky_horizon(elevation: f64) -> Rgb {
+    ramp(SKY_HORIZON, elevation)
 }
 
 #[cfg(test)]
@@ -189,6 +261,23 @@ mod tests {
         assert!(rgb.in_gamut());
         let back = rgb.to_oklab().to_lch();
         assert!((back.l - 0.5).abs() < 0.02 && (back.h - 1.0).abs() < 0.05, "{back:?}");
+    }
+
+    #[test]
+    fn every_sky_table_is_sorted_and_continuous() {
+        for (name, table) in [("zenith", SKY_ZENITH), ("glow", SKY_GLOW), ("lit", CLOUD_LIT), ("shade", CLOUD_SHADE)] {
+            assert!(table.windows(2).all(|w| w[0].0 < w[1].0), "{name} not sorted");
+            let mut prev = ramp(table, -25.0).to_oklab();
+            let mut el = -25.0;
+            while el < 50.0 {
+                el += 0.1;
+                let cur = ramp(table, el).to_oklab();
+                assert!(prev.delta_e(cur) < 3.0, "{name} jumps at {el}");
+                prev = cur;
+            }
+        }
+        assert_eq!(ramp_scalar(DAYLIGHT, -50.0), 0.0);
+        assert_eq!(ramp_scalar(DAYLIGHT, 50.0), 1.0);
     }
 
     #[test]

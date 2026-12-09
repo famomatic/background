@@ -649,6 +649,7 @@ name = "hillview-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "chrono",
  "hillview-core",
  "pollster",
  "wgpu",

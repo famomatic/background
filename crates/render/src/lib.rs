@@ -5,7 +5,9 @@ pub mod gpu;
 pub mod monitors;
 pub mod offscreen;
 pub mod shaders;
+pub mod sky;
 
 pub use gpu::{desktop_instance, Gpu};
 pub use monitors::MonitorsPass;
 pub use shaders::ShaderFile;
+pub use sky::SkyPass;

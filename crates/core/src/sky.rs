@@ -1,0 +1,325 @@
+//! The shared sky space (PLAN §7.4) and the per-frame sky state (PLAN §4.3, §5).
+//!
+//! All monitors look at one sky. Sky coordinates are centimetres: `x` along the
+//! (possibly gap-free) layout, `y` upwards from the horizon. Every frame the sun
+//! and moon are projected into it, and the cloud field is sampled from it, so a
+//! cloud that leaves one monitor appears on the next.
+
+use crate::config::{Config, Scene};
+use crate::moon::moon_position;
+use crate::palette::{self, Rgb};
+use crate::sun::sun_position;
+use chrono::{DateTime, Utc};
+
+/// How the gaps between monitors count for the sky (`display.sky_gap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkyGap {
+    /// Horizontal gaps are removed: a cloud leaving one monitor enters the next at once.
+    Ignore,
+    /// Real gaps are kept: the cloud is hidden for as long as it crosses the gap.
+    Physical,
+}
+
+impl SkyGap {
+    pub fn parse(s: &str) -> Option<SkyGap> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "ignore" => Some(SkyGap::Ignore),
+            "physical" => Some(SkyGap::Physical),
+            _ => None,
+        }
+    }
+}
+
+/// Elevation (degrees) at the top edge of the monitor that holds the horizon, after the
+/// compression below. The vertical scale is artistic: it puts a winter-noon sun in the
+/// picture, and the zenith still lands on screen.
+pub const ELEVATION_AT_TOP: f64 = 60.0;
+/// Up to this elevation the vertical scale is linear; above it, it is squeezed so that
+/// 90 degrees ends up at the top edge instead of far above it.
+const LINEAR_UP_TO: f64 = 40.0;
+const SQUEEZE: f64 = 0.4;
+
+fn squeeze(elevation: f64) -> f64 {
+    if elevation <= LINEAR_UP_TO { elevation } else { LINEAR_UP_TO + (elevation - LINEAR_UP_TO) * SQUEEZE }
+}
+
+/// One monitor inside the sky space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkyMonitor {
+    /// Sky x of the monitor's left edge (cm).
+    pub x0: f32,
+    /// Height of the monitor's top edge above the horizon (cm).
+    pub y_top: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkySpace {
+    pub monitors: Vec<SkyMonitor>,
+    /// Total sky width (cm). The cloud field repeats with this period.
+    pub width: f32,
+    /// Degrees of azimuth per cm.
+    pub deg_per_cm_h: f64,
+    /// Degrees of elevation per cm.
+    pub deg_per_cm_v: f64,
+    pub view_azimuth: f64,
+}
+
+impl SkySpace {
+    /// `monitors` are `(pos_cm, size_cm)`; y grows downwards like a screen.
+    pub fn new(monitors: &[([f32; 2], [f32; 2])], scene: &Scene, gap: SkyGap) -> SkySpace {
+        assert!(!monitors.is_empty());
+        let min_x = monitors.iter().map(|m| m.0[0]).fold(f32::MAX, f32::min);
+        let max_x = monitors.iter().map(|m| m.0[0] + m.1[0]).fold(f32::MIN, f32::max);
+
+        // Merge the x ranges; the gaps between merged ranges are what `Ignore` removes.
+        let mut spans: Vec<(f32, f32)> = monitors.iter().map(|m| (m.0[0], m.0[0] + m.1[0])).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f32, f32)> = Vec::new();
+        for s in spans {
+            match merged.last_mut() {
+                Some(last) if s.0 <= last.1 => last.1 = last.1.max(s.1),
+                _ => merged.push(s),
+            }
+        }
+        let removed_before = |x: f32| -> f32 {
+            if gap == SkyGap::Physical {
+                return 0.0;
+            }
+            let mut removed = 0.0;
+            for w in merged.windows(2) {
+                if w[1].0 <= x {
+                    removed += w[1].0 - w[0].1;
+                }
+            }
+            removed
+        };
+        let total_removed = if gap == SkyGap::Physical { 0.0 } else { merged.windows(2).map(|w| w[1].0 - w[0].1).sum() };
+        let width = (max_x - min_x - total_removed).max(1.0);
+
+        // The horizon sits in the lowest monitor, `scene.horizon` of its height up from the bottom.
+        let low = monitors.iter().max_by(|a, b| (a.0[1] + a.1[1]).total_cmp(&(b.0[1] + b.1[1]))).unwrap();
+        let horizon_y = low.0[1] + low.1[1] - scene.horizon.clamp(0.0, 0.9) as f32 * low.1[1];
+        let sky_h_low = (horizon_y - low.0[1]).max(1.0) as f64; // horizon to the top of the lowest monitor
+
+        let fov = scene.horizontal_fov.clamp(10.0, 360.0);
+        SkySpace {
+            monitors: monitors
+                .iter()
+                .map(|m| SkyMonitor {
+                    x0: m.0[0] - min_x - removed_before(m.0[0]),
+                    y_top: horizon_y - m.0[1],
+                    w: m.1[0],
+                    h: m.1[1],
+                })
+                .collect(),
+            width,
+            deg_per_cm_h: fov / width as f64,
+            deg_per_cm_v: ELEVATION_AT_TOP / sky_h_low,
+            view_azimuth: scene.view_azimuth,
+        }
+    }
+
+    /// Sky position (cm) of a direction. Not clamped: it may lie outside the layout.
+    pub fn project(&self, azimuth: f64, elevation: f64) -> (f32, f32) {
+        let dx = (azimuth - self.view_azimuth + 540.0).rem_euclid(360.0) - 180.0;
+        let x = self.width as f64 / 2.0 + dx / self.deg_per_cm_h;
+        (x as f32, (squeeze(elevation) / self.deg_per_cm_v) as f32)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Body {
+    /// Sky position (cm); outside `0..width` means outside the view.
+    pub x: f32,
+    pub y: f32,
+    /// 0 hidden .. 1 fully visible.
+    pub visible: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkyFrame {
+    pub sun: Body,
+    pub sun_elevation: f64,
+    pub moon: Body,
+    /// 0 new .. 0.5 full .. 1 new.
+    pub moon_phase: f32,
+    pub zenith: Rgb,
+    pub horizon: Rgb,
+    pub glow: Rgb,
+    pub glow_strength: f32,
+    pub sun_color: Rgb,
+    pub cloud_lit: Rgb,
+    pub cloud_shade: Rgb,
+    pub star_alpha: f32,
+    /// 0 = bright daylight, 1 = night.
+    pub night: f32,
+    /// Fraction of the sky the cloud field covers, 0..1.
+    pub cloud_cover: f32,
+    /// Cloud drift so far (cm), already wrapped into `0..width`.
+    pub wind_offset: f32,
+    /// Degrees of elevation per cm, for the sky gradient.
+    pub deg_per_cm_v: f32,
+    pub width: f32,
+}
+
+/// Cloud drift in cm per second at `wind = 1`.
+pub const WIND_CM_PER_SEC: f64 = 0.25;
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl SkyFrame {
+    /// `real_seconds` drives the cloud drift: it is real time, not the (possibly
+    /// accelerated) virtual time (PLAN §17.3).
+    pub fn compute(space: &SkySpace, cfg: &Config, now: DateTime<Utc>, real_seconds: f64) -> SkyFrame {
+        let (lat, lon) = (cfg.location.latitude, cfg.location.longitude);
+        let sun = sun_position(now, lat, lon);
+        let moon = moon_position(now, lat, lon);
+        let el = sun.elevation;
+
+        let (sx, sy) = space.project(sun.azimuth, sun.elevation);
+        let (mx, my) = space.project(moon.azimuth, moon.elevation);
+        let daylight = palette::ramp_scalar(palette::DAYLIGHT, el);
+        let night = 1.0 - daylight;
+
+        // The moon is faint against a bright sky and hidden below the horizon.
+        let moon_vis = smoothstep(-3.0, 2.0, moon.elevation as f32) * (1.0 - 0.85 * daylight);
+        let sun_vis = smoothstep(-6.0, -0.5, el as f32);
+
+        let wind = cfg.scene.wind * WIND_CM_PER_SEC * real_seconds;
+        SkyFrame {
+            sun: Body { x: sx, y: sy, visible: sun_vis },
+            sun_elevation: el,
+            moon: Body { x: mx, y: my, visible: moon_vis },
+            moon_phase: moon.phase as f32,
+            zenith: palette::ramp(palette::SKY_ZENITH, el),
+            horizon: palette::sky_horizon(el),
+            glow: palette::ramp(palette::SKY_GLOW, el),
+            glow_strength: palette::ramp_scalar(palette::GLOW_STRENGTH, el),
+            sun_color: palette::ramp(palette::SKY_GLOW, el.max(2.0) + 6.0),
+            cloud_lit: palette::ramp(palette::CLOUD_LIT, el),
+            cloud_shade: palette::ramp(palette::CLOUD_SHADE, el),
+            star_alpha: smoothstep(-3.0, -12.0, el as f32),
+            night,
+            cloud_cover: 0.30,
+            wind_offset: wind.rem_euclid(space.width as f64) as f32,
+            deg_per_cm_v: space.deg_per_cm_v as f32,
+            width: space.width,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scene() -> Scene {
+        Scene { horizon: 0.30, horizontal_fov: 120.0, view_azimuth: 180.0, ..Scene::default() }
+    }
+
+    fn mon(x: f32, y: f32) -> ([f32; 2], [f32; 2]) {
+        ([x, y], [60.0, 34.0])
+    }
+
+    fn utc(t: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(t).unwrap().with_timezone(&Utc)
+    }
+
+    #[test]
+    fn single_monitor_horizon_and_width() {
+        let s = SkySpace::new(&[mon(0.0, 0.0)], &scene(), SkyGap::Ignore);
+        assert_eq!(s.monitors.len(), 1);
+        assert!((s.width - 60.0).abs() < 1e-4);
+        // horizon 30% up from the bottom: the top edge is 70% of 34 cm above it
+        assert!((s.monitors[0].y_top - 23.8).abs() < 1e-3, "{:?}", s.monitors[0]);
+    }
+
+    #[test]
+    fn ignore_removes_the_gap_and_physical_keeps_it() {
+        let two = [mon(0.0, 0.0), mon(160.0, 0.0)];
+        let i = SkySpace::new(&two, &scene(), SkyGap::Ignore);
+        assert!((i.width - 120.0).abs() < 1e-3);
+        assert!((i.monitors[1].x0 - 60.0).abs() < 1e-3, "right monitor starts where the left one ends");
+        let p = SkySpace::new(&two, &scene(), SkyGap::Physical);
+        assert!((p.width - 220.0).abs() < 1e-3);
+        assert!((p.monitors[1].x0 - 160.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn stacked_monitors_share_one_column_of_sky() {
+        let s = SkySpace::new(&[mon(0.0, 0.0), mon(0.0, -35.6)], &scene(), SkyGap::Ignore);
+        assert!((s.width - 60.0).abs() < 1e-3, "no horizontal gap to remove");
+        // the upper monitor sits directly above the lower one: its bottom meets the lower top (plus bezel)
+        let (bottom, top) = (s.monitors[0], s.monitors[1]);
+        assert!((top.y_top - (bottom.y_top + 35.6)).abs() < 1e-3);
+        assert_eq!(top.x0, bottom.x0);
+    }
+
+    #[test]
+    fn projection_centres_the_view_azimuth_and_moves_east_to_west_left_to_right() {
+        let s = SkySpace::new(&[mon(0.0, 0.0), mon(160.0, 0.0)], &scene(), SkyGap::Ignore);
+        let (x, y) = s.project(180.0, 0.0);
+        assert!((x - 60.0).abs() < 1e-3 && y.abs() < 1e-6);
+        let (east, _) = s.project(120.0, 10.0);
+        let (west, _) = s.project(240.0, 10.0);
+        assert!(east < x && x < west, "facing south, the sun rises on the left");
+        // the whole fov spans the whole width
+        let (edge, _) = s.project(240.0, 0.0);
+        assert!((edge - 120.0).abs() < 1e-3);
+        // elevation grows upwards; the zenith is at the top edge of the horizon monitor
+        let (_, top) = s.project(180.0, 90.0);
+        assert!((top - s.monitors[0].y_top).abs() < 1e-3);
+        let (_, mid) = s.project(180.0, 30.0);
+        assert!(mid > 0.0 && mid < top);
+    }
+
+    #[test]
+    fn azimuth_wraps_around_north() {
+        let mut sc = scene();
+        sc.view_azimuth = 350.0;
+        let s = SkySpace::new(&[mon(0.0, 0.0)], &sc, SkyGap::Ignore);
+        let (a, _) = s.project(5.0, 0.0);
+        let (b, _) = s.project(340.0, 0.0);
+        assert!(a > b, "5 degrees is east of 350, which is east of 340");
+    }
+
+    #[test]
+    fn frame_follows_the_sun() {
+        let cfg = Config::default();
+        let space = SkySpace::new(&[mon(0.0, 0.0)], &cfg.scene, SkyGap::Ignore);
+        let noon = SkyFrame::compute(&space, &cfg, utc("2026-12-05T03:23:00Z"), 0.0);
+        let midnight = SkyFrame::compute(&space, &cfg, utc("2026-12-05T15:00:00Z"), 0.0);
+        assert!(noon.sun_elevation > 25.0 && noon.night < 0.05 && noon.star_alpha == 0.0);
+        assert!(noon.sun.visible > 0.99);
+        assert!(midnight.night > 0.95 && midnight.star_alpha == 1.0 && midnight.sun.visible == 0.0);
+        // winter noon sun is due south: it lands mid-sky and inside the picture
+        assert!((noon.sun.x - space.width / 2.0).abs() < 4.0, "{noon:?}");
+        assert!(noon.sun.y > 0.0 && noon.sun.y < space.monitors[0].y_top, "{noon:?}");
+    }
+
+    #[test]
+    fn clouds_drift_in_real_time_and_wrap() {
+        let cfg = Config::default();
+        let space = SkySpace::new(&[mon(0.0, 0.0)], &cfg.scene, SkyGap::Ignore);
+        let t = utc("2026-12-05T03:00:00Z");
+        let a = SkyFrame::compute(&space, &cfg, t, 0.0).wind_offset;
+        let b = SkyFrame::compute(&space, &cfg, t, 10.0).wind_offset;
+        assert!((b - a - 2.5).abs() < 1e-3, "0.25 cm/s");
+        let c = SkyFrame::compute(&space, &cfg, t, 1.0e6).wind_offset;
+        assert!((0.0..space.width).contains(&c));
+        // virtual time does not move the clouds
+        let later = SkyFrame::compute(&space, &cfg, utc("2026-12-05T09:00:00Z"), 0.0).wind_offset;
+        assert_eq!(a, later);
+    }
+
+    #[test]
+    fn sky_gap_parses() {
+        assert_eq!(SkyGap::parse("ignore"), Some(SkyGap::Ignore));
+        assert_eq!(SkyGap::parse(" Physical "), Some(SkyGap::Physical));
+        assert_eq!(SkyGap::parse("x"), None);
+    }
+}

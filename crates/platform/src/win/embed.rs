@@ -95,6 +95,22 @@ pub fn attach_hwnd(hwnd: isize, parent: &DesktopParent, monitor: RectI) -> Resul
     attach(window, parent, monitor)
 }
 
+/// DPI scale (1.0 = 96 dpi) of the monitor at `rect` (virtual-desktop pixels, per-monitor DPI aware
+/// process). Asking the monitor rather than the window: a child of the desktop layer reports the
+/// DPI of its parent, not of the monitor it covers.
+pub fn monitor_scale(rect: RectI) -> f32 {
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    unsafe {
+        let m = MonitorFromPoint(POINT { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 }, MONITOR_DEFAULTTONEAREST);
+        let (mut x, mut y) = (0u32, 0u32);
+        match GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y) {
+            Ok(()) if x > 0 => x as f32 / 96.0,
+            _ => 1.0,
+        }
+    }
+}
+
 /// Makes Explorer repaint the real wallpaper after our windows are gone.
 pub fn refresh_wallpaper() {
     unsafe {

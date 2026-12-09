@@ -2,12 +2,13 @@
 
 use hillview_core::config::Config;
 use hillview_core::layout::Layout;
+use hillview_core::sky::{SkyGap, SkySpace};
 use hillview_core::time::{SystemClock, TimeSource};
 use hillview_render::ShaderFile;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-pub const SHADER_SRC: &str = include_str!("../../../shaders/monitors.wgsl");
+pub const SKY_SRC: &str = include_str!("../../../shaders/sky.wgsl");
 
 pub fn default_config_path() -> Option<PathBuf> {
     #[cfg(windows)]
@@ -59,11 +60,33 @@ pub fn load_layout(path: Option<&Path>) -> Result<Layout, String> {
 pub fn shader_file(dir: Option<&Path>) -> ShaderFile {
     let dir = dir.map(Path::to_path_buf).or_else(|| Path::new("shaders").is_dir().then(|| PathBuf::from("shaders")));
     match dir {
-        Some(d) => ShaderFile::with_override(SHADER_SRC, d.join("monitors.wgsl")),
-        None => ShaderFile::embedded(SHADER_SRC),
+        Some(d) => ShaderFile::with_override(SKY_SRC, d.join("sky.wgsl")),
+        None => ShaderFile::embedded(SKY_SRC),
     }
+}
+
+pub fn sky_gap(cfg: &Config) -> SkyGap {
+    SkyGap::parse(&cfg.display.sky_gap).unwrap_or(SkyGap::Ignore)
+}
+
+/// The sky space for a set of `(pos_cm, size_cm)` monitors.
+pub fn sky_space(cfg: &Config, monitors: &[([f32; 2], [f32; 2])]) -> SkySpace {
+    SkySpace::new(monitors, &cfg.scene, sky_gap(cfg))
+}
+
+pub fn layout_monitors(layout: &Layout) -> Vec<([f32; 2], [f32; 2])> {
+    layout.monitors.iter().map(|m| (m.pos_cm, m.size_cm)).collect()
 }
 
 pub fn mtime(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// Applies `--at` on top of the config and returns the time source.
+pub fn time_source_at(cfg: &mut Config, at: Option<&str>) -> Result<TimeSource, String> {
+    if let Some(at) = at {
+        cfg.zone().parse_instant(at).map_err(|e| format!("--at: {e}"))?;
+        cfg.time.start = at.to_string();
+    }
+    Ok(time_source(cfg))
 }

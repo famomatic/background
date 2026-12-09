@@ -1,10 +1,13 @@
 //! P0 spike: one wgpu window per monitor, parented to the desktop layer.
-//! Draws the same flat colours as the preview so the result is easy to judge.
+//! Draws the sky; each window shows its own monitor's part of the shared sky space.
 
 use crate::{cli::Args, common};
 use hillview_platform::win::embed;
-use hillview_render::{Gpu, MonitorsPass};
+use hillview_core::config::Config;
 use hillview_core::layout::RectF;
+use hillview_core::sky::{SkyFrame, SkySpace};
+use hillview_core::time::TimeSource;
+use hillview_render::{Gpu, SkyPass};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::{
@@ -16,25 +19,31 @@ use winit::{
     window::{Window, WindowId},
 };
 
-const COLORS: [[f32; 3]; 4] = [[0.84, 0.34, 0.33], [0.30, 0.60, 0.85], [0.48, 0.75, 0.27], [0.90, 0.72, 0.19]];
-
 struct Mon {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    pass: MonitorsPass,
-    color: [f32; 3],
+    pass: SkyPass,
 }
 
 struct App {
     args: Args,
+    cfg: Config,
+    time: TimeSource,
+    space: Option<SkySpace>,
     mons: Vec<Mon>,
     started: Instant,
 }
 
 pub fn run(args: Args) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
-    let mut app = App { args, mons: Vec::new(), started: Instant::now() };
+    let cfg_path = args.config.clone().or_else(common::default_config_path);
+    let (mut cfg, notes) = common::load_config(cfg_path.as_deref());
+    for n in &notes {
+        eprintln!("config: {n}");
+    }
+    let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
+    let mut app = App { args, cfg, time, space: None, mons: Vec::new(), started: Instant::now() };
     let r = event_loop.run_app(&mut app).map_err(|e| e.to_string());
     app.mons.clear();
     embed::refresh_wallpaper();
@@ -47,6 +56,8 @@ impl App {
         eprintln!("desktop layer: {:?} ({:?})", parent.hwnd.0, parent.structure);
         let instance = hillview_render::desktop_instance();
         let mut gpu: Option<Arc<Gpu>> = None;
+        let mut cm: Vec<([f32; 2], [f32; 2])> = Vec::new();
+        let mut primary_scale = 1.0f32;
         for (i, (rect, _primary)) in embed::monitor_rects().into_iter().enumerate() {
             let attrs = Window::default_attributes()
                 .with_title("Hillview")
@@ -78,19 +89,34 @@ impl App {
                 config.format = f;
             }
             eprintln!(
-                "monitor {i}: rect {:?}, window {}x{}, format {:?}, alpha {:?}",
-                rect, size.width, size.height, config.format, config.alpha_mode
+                "monitor {i}: rect {:?}, window {}x{}, scale {}, format {:?}",
+                rect, size.width, size.height, embed::monitor_scale(rect), config.format
             );
+            // Physical size is estimated from the pixel size at 96 dpi x scale; the real EDID size comes in P5.
+            let scale = embed::monitor_scale(rect);
+            if i == 0 {
+                primary_scale = scale;
+            }
+            let cm_per_px = 2.54 / (96.0 * scale);
+            let pos_cm_per_px = 2.54 / (96.0 * primary_scale);
+            cm.push((
+                [rect.left as f32 * pos_cm_per_px, rect.top as f32 * pos_cm_per_px],
+                [rect.width() as f32 * cm_per_px, rect.height() as f32 * cm_per_px],
+            ));
             surface.configure(&gpu.device, &config);
-            let pass = MonitorsPass::new(gpu, config.format, common::shader_file(self.args.shader_dir.as_deref()))?;
-            self.mons.push(Mon { window, surface, config, pass, color: COLORS[i % COLORS.len()] });
+            let pass = SkyPass::new(gpu, config.format, common::shader_file(self.args.shader_dir.as_deref()))?;
+            self.mons.push(Mon { window, surface, config, pass });
         }
+        self.space = Some(common::sky_space(&self.cfg, &cm));
         Ok(())
     }
 
     fn draw(&mut self) {
-        let t = self.started.elapsed().as_secs_f32();
-        for m in &mut self.mons {
+        let Some(space) = &self.space else { return };
+        let real = self.started.elapsed().as_secs_f64();
+        let t = real as f32;
+        let frame = SkyFrame::compute(space, &self.cfg, self.time.now(), real);
+        for (i, m) in self.mons.iter_mut().enumerate() {
             let (w, h) = (m.config.width, m.config.height);
             let tex = match m.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -101,10 +127,8 @@ impl App {
                 _ => continue,
             };
             let view = tex.texture.create_view(&Default::default());
-            // Pulse the brightness a little so a frozen frame is distinguishable from a live one.
-            let k = 0.85 + 0.15 * (t * 2.0).sin();
-            let c = [m.color[0] * k, m.color[1] * k, m.color[2] * k];
-            m.pass.render(&view, (w, h), &[RectF { x: 0.0, y: 0.0, w: w as f32, h: h as f32 }], &[c], t);
+            let whole = RectF { x: 0.0, y: 0.0, w: w as f32, h: h as f32 };
+            m.pass.render(&view, (w, h), &[whole], &space.monitors[i..=i], &frame, t);
             m.window.pre_present_notify();
             m.pass.queue().present(tex);
         }

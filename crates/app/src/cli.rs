@@ -5,6 +5,7 @@ pub struct Args {
     pub preview: bool,
     pub desktop: bool,
     pub seconds: Option<u32>,
+    pub at: Option<String>,
     pub layout: Option<PathBuf>,
     pub config: Option<PathBuf>,
     pub shader_dir: Option<PathBuf>,
@@ -20,7 +21,9 @@ hillview --desktop [--seconds N]
 
   --preview        run in an ordinary window
   --desktop        Windows only: one wgpu window per monitor behind the desktop icons (P0 spike)
-  --seconds N      with --desktop: stop after N seconds (default 20, 0 = run until killed)
+  --seconds N      --desktop: stop after N seconds (default 20, 0 = until killed);
+                   --screenshot: real seconds the clouds have drifted (default 0)
+  --at TIME        start at this local time, e.g. 2026-12-05T17:20:00 (config time zone)
   --layout FILE    virtual monitor layout (default: layouts/single.toml)
   --config FILE    config.toml (default: the per-user config folder)
   --shader-dir DIR load WGSL from here and reload on change (default: ./shaders if present)
@@ -38,6 +41,7 @@ pub fn parse<I: IntoIterator<Item = String>>(it: I) -> Result<Args, String> {
         match arg.as_str() {
             "--preview" => a.preview = true,
             "--desktop" => a.desktop = true,
+            "--at" => a.at = Some(value(&mut it, &arg)?),
             "--seconds" => a.seconds = Some(value(&mut it, &arg)?.parse().map_err(|_| "bad --seconds")?),
             "--layout" => a.layout = Some(value(&mut it, &arg)?.into()),
             "--config" => a.config = Some(value(&mut it, &arg)?.into()),

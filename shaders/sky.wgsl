@@ -1,0 +1,219 @@
+// P1 sky: gradient, stars, sun, moon, and the cumulus field.
+// Everything is drawn in "sky space" (centimetres): x along the layout, y up from the
+// horizon, so the sun, moon and clouds line up across monitors. Colours are authored
+// in sRGB and written as-is. Below the horizon is a flat placeholder until P2.
+
+struct Globals {
+    win: vec4<f32>,      // window w, h, time (s), degrees of elevation per cm
+    sun: vec4<f32>,      // x, y (cm), visible, -
+    moon: vec4<f32>,     // x, y (cm), visible, phase 0..1
+    zenith: vec4<f32>,
+    horizon: vec4<f32>,
+    glow: vec4<f32>,     // rgb, strength
+    sun_col: vec4<f32>,
+    cloud_lit: vec4<f32>,
+    cloud_shade: vec4<f32>,
+    params: vec4<f32>,   // star alpha, night, cloud cover, wind offset (cm)
+    dims: vec4<f32>,     // sky width (cm), lattice cells across, edge softness, -
+};
+@group(0) @binding(0) var<uniform> g: Globals;
+
+struct Inst {
+    @location(0) rect: vec4<f32>, // window pixels: x, y, w, h (y down)
+    @location(1) sky: vec4<f32>,  // sky x of the left edge, height of the top edge, w, h (cm)
+};
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) sky: vec4<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, inst: Inst) -> VsOut {
+    var corner = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+    );
+    let uv = corner[vi];
+    let px = inst.rect.xy + uv * inst.rect.zw;
+    let ndc = vec2<f32>(px.x / g.win.x * 2.0 - 1.0, 1.0 - px.y / g.win.y * 2.0);
+    var o: VsOut;
+    o.pos = vec4<f32>(ndc, 0.0, 1.0);
+    o.uv = uv;
+    o.sky = inst.sky;
+    return o;
+}
+
+// ---- noise -------------------------------------------------------------------------
+
+fn pcg(v: u32) -> u32 {
+    let s = v * 747796405u + 2891336453u;
+    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+
+fn hash2(p: vec2<i32>) -> f32 {
+    let h = pcg(u32(p.x) * 1664525u + pcg(u32(p.y) + 1013904223u));
+    return f32(h) / 4294967295.0;
+}
+
+fn hashf(p: vec2<f32>) -> f32 {
+    return hash2(vec2<i32>(i32(floor(p.x)), i32(floor(p.y))));
+}
+
+// Value noise that repeats every `n` cells in x, so the cloud field wraps around the sky.
+fn vnoise(p: vec2<f32>, n: i32) -> f32 {
+    let i = vec2<i32>(i32(floor(p.x)), i32(floor(p.y)));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let x0 = ((i.x % n) + n) % n;
+    let x1 = (x0 + 1) % n;
+    let a = hash2(vec2<i32>(x0, i.y));
+    let b = hash2(vec2<i32>(x1, i.y));
+    let c = hash2(vec2<i32>(x0, i.y + 1));
+    let d = hash2(vec2<i32>(x1, i.y + 1));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn fbm(p0: vec2<f32>, n0: i32) -> f32 {
+    var p = p0;
+    var n = n0;
+    var amp = 0.5;
+    var sum = 0.0;
+    var norm = 0.0;
+    for (var k = 0; k < 5; k = k + 1) {
+        sum = sum + amp * vnoise(p + vec2<f32>(0.0, 17.0 * f32(k)), n);
+        norm = norm + amp;
+        p = p * 2.0;
+        n = n * 2;
+        amp = amp * 0.5;
+    }
+    return sum / norm;
+}
+
+// ---- clouds -------------------------------------------------------------------------
+
+// Cloud density at a sky position (cm). > 0 is cloud.
+fn density(pos: vec2<f32>) -> f32 {
+    let width = g.dims.x;
+    let cells = i32(g.dims.y);
+    let cell = width / g.dims.y;                       // cm per lattice cell
+    let h = pos.y * g.win.w / 60.0;                    // 0 at the horizon, 1 at the top of the horizon monitor
+    // Stretch the field sideways: towers are narrower than they are wide.
+    let u = vec2<f32>((pos.x + g.params.w) / cell, pos.y / cell * 1.35);
+    let n = fbm(u, cells);
+    // Cumulus: a flat base, then billowing tops that thin out with height.
+    let base = smoothstep(0.10, 0.16, h);
+    let top = 1.0 - smoothstep(0.25, 1.35, h);
+    let thr = 0.95 - 0.55 * g.params.z;
+    return n * 1.15 + 0.55 * base * top - thr;
+}
+
+fn cloud_color(pos: vec2<f32>, d: f32) -> vec3<f32> {
+    let to_sun = g.sun.xy - pos;
+    let dir = to_sun / max(length(to_sun), 8.0); // short near the sun: no pinch where the direction flips
+    let ds = density(pos + dir * 2.6);
+    // Density falling off toward the sun = a surface that faces it.
+    let facing = d - ds;
+    let h = pos.y * g.win.w / 60.0;
+    var s = 0.5 + facing * 4.0;
+    s = s - (1.0 - smoothstep(0.02, 0.3, h)) * 0.25;   // dark flat-ish undersides near the horizon
+    s = clamp(s, 0.0, 1.0);
+    let lit = g.cloud_lit.rgb;
+    let shade = g.cloud_shade.rgb;
+    let mid = mix(shade, lit, 0.5);
+    var c = mix(shade, mid, smoothstep(0.22, 0.42, s));
+    c = mix(c, lit, smoothstep(0.55, 0.78, s));
+    return c;
+}
+
+// ---- sky ----------------------------------------------------------------------------
+
+fn stars(pos: vec2<f32>, px: f32) -> f32 {
+    let cell_size = 0.9;
+    let c = floor(pos / cell_size);
+    let h = hashf(c + vec2<f32>(3.1, 7.7));
+    if (h < 0.86) { return 0.0; }
+    let jitter = vec2<f32>(hashf(c + vec2<f32>(11.0, 2.0)), hashf(c + vec2<f32>(5.0, 19.0)));
+    let centre = (c + 0.15 + 0.7 * jitter) * cell_size;
+    let r = 0.05 + 0.06 * hashf(c + vec2<f32>(23.0, 31.0));
+    let d = distance(pos, centre);
+    let a = 1.0 - smoothstep(r * 0.5, r + px, d);
+    let tw = 0.72 + 0.28 * sin(g.win.z * (1.2 + 2.0 * h) + h * 60.0);
+    return a * tw * smoothstep(0.8, 6.0, pos.y);
+}
+
+fn moon_layer(pos: vec2<f32>, px: f32, base: vec3<f32>) -> vec3<f32> {
+    let radius = 1.5;
+    let q = (pos - g.moon.xy) / radius;
+    let r2 = dot(q, q);
+    var col = base;
+    // soft halo
+    col = col + vec3<f32>(0.75, 0.8, 1.0) * 0.10 * exp(-sqrt(r2) * 1.6) * g.moon.z;
+    if (r2 >= 1.0 + 2.0 * px / radius) { return col; }
+    let nz = sqrt(max(1.0 - r2, 0.0));
+    let n = vec3<f32>(q.x, q.y, nz);
+    // Light direction in the moon's frame: the bright limb points toward the sun on screen.
+    let psi = 6.2831853 * g.moon.w;                    // elongation: 0 new, pi full
+    let to_sun = g.sun.xy - g.moon.xy;
+    let b = to_sun / max(length(to_sun), 1e-3);
+    let l = vec3<f32>(sin(psi) * b.x, sin(psi) * b.y, -cos(psi));
+    let lit = smoothstep(-0.04, 0.04, dot(n, l));
+    let earthshine = 0.07;
+    let tone = mix(earthshine, 1.0, lit);
+    // faint maria
+    let mare = 0.88 + 0.12 * vnoise(q * 3.0 + vec2<f32>(7.0, 3.0), 1000000);
+    let moon_col = vec3<f32>(0.96, 0.94, 0.84) * tone * mare;
+    let edge = 1.0 - smoothstep(1.0 - 2.0 * px / radius, 1.0 + 2.0 * px / radius, sqrt(r2));
+    return mix(col, moon_col, edge * g.moon.z);
+}
+
+@fragment
+fn fs(i: VsOut) -> @location(0) vec4<f32> {
+    let pos = vec2<f32>(i.sky.x + i.uv.x * i.sky.z, i.sky.y - i.uv.y * i.sky.w);
+    let px = max(fwidth(pos.x), 1e-4);                  // cm per pixel
+    let el = pos.y * g.win.w;                           // elevation in degrees (may be negative)
+
+    // Gradient: haze at the horizon, deep colour overhead.
+    let t = pow(clamp(el / 80.0, 0.0, 1.0), 0.55);
+    var col = mix(g.horizon.rgb, g.zenith.rgb, t);
+
+    // Glow around the sun and along the horizon on the sun's side.
+    let dsun = distance(pos, g.sun.xy);
+    let gl = g.glow.rgb;
+    let gs = g.glow.a;
+    col = mix(col, gl, clamp(gs * 0.75 * exp(-dsun / 13.0), 0.0, 1.0));
+    let band = exp(-pow((pos.x - g.sun.x) / (0.22 * g.dims.x + 8.0), 2.0)) * exp(-max(el, 0.0) / 16.0);
+    col = mix(col, gl, clamp(gs * 0.55 * band, 0.0, 1.0));
+
+    // Stars, then the bodies, all behind the clouds.
+    let st = stars(pos, px) * g.params.x;
+    col = col + vec3<f32>(0.85, 0.9, 1.0) * st;
+    col = moon_layer(pos, px, col);
+    let sun_r = 1.5;
+    let sd = dsun / sun_r;
+    let disc = (1.0 - smoothstep(1.0 - 2.0 * px / sun_r, 1.0 + 2.0 * px / sun_r, sd)) * g.sun.z;
+    col = col + g.sun_col.rgb * 0.35 * exp(-sd * 0.5) * g.sun.z;
+    col = mix(col, g.sun_col.rgb, disc);
+
+    // Clouds.
+    let d = density(pos);
+    let soft = g.dims.z;
+    let a = smoothstep(0.0, soft, d);
+    if (a > 0.001) {
+        let cc = cloud_color(pos, d);
+        // Fade into the haze near the horizon.
+        let haze = 1.0 - smoothstep(0.0, 0.12, pos.y * g.win.w / 60.0);
+        let cloud = mix(cc, g.horizon.rgb, haze * 0.5);
+        col = mix(col, cloud, a * (1.0 - 0.6 * haze));
+    }
+
+    // Placeholder ground (P2 replaces it): dark, with a soft edge at the horizon.
+    let ground = mix(g.horizon.rgb * 0.32, g.zenith.rgb * 0.25, 0.4);
+    col = mix(col, ground, 1.0 - smoothstep(-px, px, pos.y));
+
+    // Break up banding.
+    col = col + (hashf(i.pos.xy) - 0.5) / 255.0;
+    return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}

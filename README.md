@@ -10,7 +10,8 @@ Dynamic wallpaper: a cartoon city seen from a hill. See [PLAN.md](PLAN.md).
 | P0 Windows desktop embedding | **works on 24H2** with wgpu: `hillview --desktop` (needs `WS_EX_LAYERED` on the child window and the DX12 backend; Vulkan is not composited). Not yet: DPI/hotplug/Explorer restart (P5) |
 | Time scale + time zone, sun, accent-colour logic | done in `hillview-core` (unit tested) |
 | Writing the OS accent colour on Windows | not written; run `tools/accent-spike.ps1` first (PLAN §15.3) |
-| P1 sky and clouds | next |
+| P1 sky, sun, moon (phase), stars, clouds shared across monitors | done (offscreen tests + checked on the real desktop; ground is a flat placeholder until P2) |
+| P2 ground: city, hills, baking, lighting | next |
 
 ## Try it
 
@@ -19,6 +20,9 @@ cargo run -p hillview -- --preview --layout layouts/two-far.toml
 cargo run -p hillview -- --layout layouts/stacked.toml --screenshot out.png   # no display needed
 cargo test --workspace
 ```
+
+Try a time of day: add `--at 2026-12-05T17:20:00` (config time zone) to `--preview` or `--screenshot`;
+with `--screenshot`, `--seconds N` is how far the clouds have drifted.
 
 Preview keys: `[` `]` change the time speed, `Home` back to real time, `Esc` quit.
 Edit `shaders/monitors.wgsl`, the layout file or `config.toml` while it runs and

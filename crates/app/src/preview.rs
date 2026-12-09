@@ -2,7 +2,8 @@
 
 use crate::{cli::Args, common};
 use hillview_core::{config::Config, layout::Layout, time::TimeSource};
-use hillview_render::{Gpu, MonitorsPass};
+use hillview_core::sky::SkyFrame;
+use hillview_render::{Gpu, SkyPass};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -21,7 +22,7 @@ struct Gfx {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    pass: MonitorsPass,
+    pass: SkyPass,
 }
 
 struct App {
@@ -43,7 +44,8 @@ pub fn run(args: Args) -> Result<(), String> {
     let cfg_path = args.config.clone().or_else(common::default_config_path);
     let (cfg, notes) = common::load_config(cfg_path.as_deref());
     let layout = common::load_layout(args.layout.as_deref())?;
-    let time = common::time_source(&cfg);
+    let mut cfg = cfg;
+    let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
     let mut app = App {
         cfg_seen: cfg_path.as_deref().and_then(common::mtime),
         layout_seen: args.layout.as_deref().and_then(common::mtime),
@@ -136,9 +138,6 @@ impl App {
 
     fn draw(&mut self) {
         let title = self.title();
-        let rects_colors = |layout: &Layout, w: u32, h: u32| {
-            (layout.fit_to_window(w, h, 20.0), (0..layout.monitors.len()).map(|i| layout.color(i)).collect::<Vec<_>>())
-        };
         let Some(g) = &mut self.gfx else { return };
         if title != self.last_title {
             g.window.set_title(&title);
@@ -157,8 +156,11 @@ impl App {
             _ => return, // timeout, occluded, validation: try again next frame
         };
         let view = tex.texture.create_view(&Default::default());
-        let (rects, colors) = rects_colors(&self.layout, w, h);
-        g.pass.render(&view, (w, h), &rects, &colors, self.started.elapsed().as_secs_f32());
+        let rects = self.layout.fit_to_window(w, h, 20.0);
+        let space = common::sky_space(&self.cfg, &common::layout_monitors(&self.layout));
+        let real = self.started.elapsed().as_secs_f64();
+        let frame = SkyFrame::compute(&space, &self.cfg, self.time.now(), real);
+        g.pass.render(&view, (w, h), &rects, &space.monitors, &frame, real as f32);
         g.window.pre_present_notify();
         g.pass.queue().present(tex);
     }
@@ -215,7 +217,7 @@ impl ApplicationHandler for App {
             config.format = f;
         }
         surface.configure(&gpu.device, &config);
-        let pass = match MonitorsPass::new(gpu, config.format, common::shader_file(self.args.shader_dir.as_deref())) {
+        let pass = match SkyPass::new(gpu, config.format, common::shader_file(self.args.shader_dir.as_deref())) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("error: shader: {e}");

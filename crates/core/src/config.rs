@@ -29,7 +29,7 @@ pub struct Scene {
 }
 impl Default for Scene {
     fn default() -> Self {
-        Self { seed: 42, view_azimuth: 180.0, horizontal_fov: 120.0, horizon: 0.45, wind: 1.0 }
+        Self { seed: 42, view_azimuth: 180.0, horizontal_fov: 120.0, horizon: 0.30, wind: 1.0 }
     }
 }
 
