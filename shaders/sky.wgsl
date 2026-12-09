@@ -153,19 +153,26 @@ fn window_gain(id: f32) -> f32 {
     let react = g.audio.w;
     if (react < 0.001) { return 1.0; }
     let grp = fract(id * 7.13 + 0.37);
-    // Every window drifts on its own slow wave (no hard on/off): the music only sets how far it swings.
     let h1 = fract(id * 91.7 + 0.13);
     let h2 = fract(id * 53.3 + 0.71);
-    let wave = sin(g.win.z * (0.9 + 1.8 * h1) + h2 * 6.2831853);
     if (grp < 0.55) {
-        return max(0.35, 1.0 + react * g.audio.y * (0.30 * wave - 0.12));
+        // Mids: each window re-rolls bright or dim about every 0.6 s (its own clock, so they do not
+        // march in step) and eases between rolls; louder mids = more dim ones and a deeper swing.
+        let tt = g.win.z * 1.6 + h1 * 10.0;
+        let k = i32(floor(tt));
+        let blend = smoothstep(0.6, 1.0, fract(tt));
+        let m = g.audio.y;
+        let w = i32(id * 4096.0);
+        let a = select(1.0 + react * m * 1.1, 1.0 - react * m * 0.9, hash2(vec2<i32>(w, k)) < 0.3 + 0.3 * m);
+        let b = select(1.0 + react * m * 1.1, 1.0 - react * m * 0.9, hash2(vec2<i32>(w, k + 1)) < 0.3 + 0.3 * m);
+        return max(0.08, mix(a, b, blend));
     }
     if (grp < 0.75) {
-        // Highs: a soft glint that rises and falls over a fraction of a second.
+        // Highs: a glint that rises and falls over a fraction of a second.
         let glint = pow(max(0.0, sin(g.win.z * (2.0 + 2.5 * h1) + h2 * 6.2831853)), 4.0);
-        return 1.0 + react * g.audio.z * 0.9 * glint;
+        return 1.0 + react * g.audio.z * 1.6 * glint;
     }
-    return 1.0 + react * g.audio.x * 0.30;
+    return 1.0 + react * g.audio.x * 0.6;
 }
 
 // ---- rain, snow -----------------------------------------------------------------------
@@ -335,7 +342,7 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
             }
         }
         // Window bloom (mip 1 of the lit texture).
-        col = col + textureSampleLevel(lit, lit_s, i.uv, 0, 1.0).rgb * (1.0 + 0.9 * g.audio.x * g.audio.w);
+        col = col + textureSampleLevel(lit, lit_s, i.uv, 0, 1.0).rgb * (1.0 + 1.4 * g.audio.x * g.audio.w);
     } else {
         let ground = mix(g.horizon.rgb * 0.32, g.zenith.rgb * 0.25, 0.4);
         col = mix(col, ground, 1.0 - smoothstep(-px, px, pos.y));
