@@ -156,23 +156,29 @@ fn window_gain(id: f32) -> f32 {
     let h1 = fract(id * 91.7 + 0.13);
     let h2 = fract(id * 53.3 + 0.71);
     if (grp < 0.55) {
-        // Mids: each window re-rolls bright or dim about every 0.6 s (its own clock, so they do not
-        // march in step) and eases between rolls; louder mids = more dim ones and a deeper swing.
+        // Mids: each window re-rolls about every 0.6 s (its own clock) and eases between rolls.
+        // Mostly it stays as it is, some flare up, a few dip: the scene never goes dark overall.
         let tt = g.win.z * 1.6 + h1 * 10.0;
         let k = i32(floor(tt));
         let blend = smoothstep(0.6, 1.0, fract(tt));
         let m = g.audio.y;
         let w = i32(id * 4096.0);
-        let a = select(1.0 + react * m * 1.1, 1.0 - react * m * 0.9, hash2(vec2<i32>(w, k)) < 0.3 + 0.3 * m);
-        let b = select(1.0 + react * m * 1.1, 1.0 - react * m * 0.9, hash2(vec2<i32>(w, k + 1)) < 0.3 + 0.3 * m);
-        return max(0.08, mix(a, b, blend));
+        let p_up = 0.15 + 0.35 * m;
+        let p_down = 0.08 + 0.12 * m;
+        let up = 1.0 + react * m * 1.4;
+        let down = 1.0 - react * m * 0.6;
+        let n0 = hash2(vec2<i32>(w, k));
+        let n1 = hash2(vec2<i32>(w, k + 1));
+        let a = select(select(1.0, down, n0 > 1.0 - p_down), up, n0 < p_up);
+        let b = select(select(1.0, down, n1 > 1.0 - p_down), up, n1 < p_up);
+        return mix(a, b, blend);
     }
     if (grp < 0.75) {
         // Highs: a glint that rises and falls over a fraction of a second.
         let glint = pow(max(0.0, sin(g.win.z * (2.0 + 2.5 * h1) + h2 * 6.2831853)), 4.0);
         return 1.0 + react * g.audio.z * 1.6 * glint;
     }
-    return 1.0 + react * g.audio.x * 0.6;
+    return 1.0 + react * g.audio.x * 0.2;
 }
 
 // ---- rain, snow -----------------------------------------------------------------------
@@ -342,7 +348,7 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
             }
         }
         // Window bloom (mip 1 of the lit texture).
-        col = col + textureSampleLevel(lit, lit_s, i.uv, 0, 1.0).rgb * g.sun.w * (1.0 + 1.4 * g.audio.x * g.audio.w);
+        col = col + textureSampleLevel(lit, lit_s, i.uv, 0, 1.0).rgb * g.sun.w * (1.0 + 0.8 * g.audio.x * g.audio.w);
     } else {
         let ground = mix(g.horizon.rgb * 0.32, g.zenith.rgb * 0.25, 0.4);
         col = mix(col, ground, 1.0 - smoothstep(-px, px, pos.y));

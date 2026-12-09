@@ -297,22 +297,17 @@ fn lit_color(frag: vec4<f32>) -> vec4<f32> {
 fn fs_glow(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let dims = vec2<i32>(textureDimensions(g_mat));
     let c = vec2<i32>(frag.xy) * 2 + vec2<i32>(1);
+    // A tight halo only: the average light around this point minus a floor, so a few scattered
+    // windows do not wash a whole facade grey (that reads as blur, not as glow).
     var near = vec3<f32>(0.0);
-    var far = vec3<f32>(0.0);
     var wn = 0.0;
-    var wf = 0.0;
     for (var y = -3; y <= 3; y = y + 1) {
         for (var x = -3; x <= 3; x = x + 1) {
-            let o = vec2<i32>(x, y);
-            let r2 = f32(x * x + y * y);
-            let w1 = exp(-r2 * 0.5);
-            let w2 = exp(-r2 * 0.14);
-            wn = wn + w1;
-            wf = wf + w2;
-            near = near + window_emit(c + o * 2, dims) * w1;
-            far = far + window_emit(c + o * 4, dims) * w2;
+            let w = exp(-f32(x * x + y * y) * 0.5);
+            wn = wn + w;
+            near = near + window_emit(c + vec2<i32>(x, y) * 2, dims) * w;
         }
     }
-    let g = near / wn * 0.6 + far / wf * 0.3;
+    let g = max(near / wn - vec3<f32>(0.10), vec3<f32>(0.0)) * 0.65;
     return vec4<f32>(min(g, vec3<f32>(0.85)), 1.0);
 }
