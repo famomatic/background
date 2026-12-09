@@ -88,7 +88,7 @@ fn fbm(p0: vec2<f32>, n0: i32) -> f32 {
     var amp = 0.5;
     var sum = 0.0;
     var norm = 0.0;
-    for (var k = 0; k < 5; k = k + 1) {
+    for (var k = 0; k < 6; k = k + 1) {
         sum = sum + amp * vnoise(p + vec2<f32>(0.0, 17.0 * f32(k)), n);
         norm = norm + amp;
         p = p * 2.0;
@@ -119,18 +119,26 @@ fn density(pos: vec2<f32>) -> f32 {
 fn cloud_color(pos: vec2<f32>, d: f32) -> vec3<f32> {
     let to_sun = g.sun.xy - pos;
     let dir = to_sun / max(length(to_sun), 8.0); // short near the sun: no pinch where the direction flips
-    let ds = density(pos + dir * 2.6);
-    // Density falling off toward the sun = a surface that faces it.
-    let facing = d - ds;
+    // Two probes toward the sun: a near one for crisp puffs, a far one for the big self-shadow.
+    let d1 = density(pos + dir * 1.4);
+    let d2 = density(pos + dir * 3.6);
+    let facing = d - 0.55 * d1 - 0.45 * d2;
     let h = pos.y * g.win.w / 60.0;
-    var s = 0.5 + facing * 4.0;
+    // Fine grain so the lit faces read as billows, not flat paint.
+    let grain = vnoise(pos / g.dims.x * 260.0, 1000000) - 0.5;
+    var s = 0.5 + facing * 4.2 + grain * 0.10;
     s = s - (1.0 - smoothstep(0.02, 0.3, h)) * 0.25;   // dark flat-ish undersides near the horizon
     s = clamp(s, 0.0, 1.0);
     let lit = g.cloud_lit.rgb;
     let shade = g.cloud_shade.rgb;
     let mid = mix(shade, lit, 0.5);
-    var c = mix(shade, mid, smoothstep(0.22, 0.42, s));
-    c = mix(c, lit, smoothstep(0.55, 0.78, s));
+    // Soft three-stop ramp (painted, not hard bands).
+    var c = mix(shade, mid, smoothstep(0.08, 0.5, s));
+    c = mix(c, lit, smoothstep(0.42, 0.92, s));
+    // Thin edges that face the sun glow: the silver/golden lining of a backlit cloud.
+    let thin = 1.0 - smoothstep(0.0, 0.22, d);
+    let toward = clamp(0.35 + facing * 3.0, 0.0, 1.0);
+    c = c + g.sun_col.rgb * 0.28 * thin * toward * g.sun.z;
     return c;
 }
 
@@ -206,7 +214,9 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
         let sd = dsun / sun_r;
         let disc = (1.0 - smoothstep(1.0 - 2.0 * px / sun_r, 1.0 + 2.0 * px / sun_r, sd)) * g.sun.z;
         col = col + g.sun_col.rgb * 0.35 * exp(-sd * 0.5) * g.sun.z;
-        col = mix(col, g.sun_col.rgb, disc);
+        // The disc itself is brighter than the glow around it, warm white to deep orange.
+        let disc_col = clamp(mix(g.sun_col.rgb * 1.5, vec3<f32>(1.0, 0.88, 0.6), 0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+        col = mix(col, disc_col, disc);
     }
 
     // Clouds come from the low-resolution layer (premultiplied).
