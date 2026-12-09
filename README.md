@@ -16,7 +16,7 @@ Dynamic wallpaper: a cartoon city seen from a hill. See [PLAN.md](PLAN.md).
 | P3 night: windows light up at dusk and thin out late, street and pier lamps, window bloom, god rays from a low sun | done (city glow dome, moonlit ground not yet) |
 | P3.5 rain (wind-slanted, 3 depth layers), snow, lightning, ground splashes, puddles, wet/snow that lingers after the weather | done |
 | P4 audio-reactive lights: system sound (WASAPI loopback) -> bass pulses the bloom, mids flicker windows, highs sparkle; auto gain, calm when silent, stronger at night | done (see `--audio demo`) |
-| P5 Windows polish: tray, hotplug, fullscreen pause, settings UI | next |
+| P5 Windows polish: tray icon (pause, open/reload config, start with Windows, quit), monitor hotplug / DPI change / Explorer restart rebuild, no drawing under full-screen windows, battery frame rate, config hot reload | done (no settings window yet: edit config.toml) |
 
 ## Try it
 

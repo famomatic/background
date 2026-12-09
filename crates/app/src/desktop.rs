@@ -2,7 +2,10 @@
 //! Draws the sky; each window shows its own monitor's part of the shared sky space.
 
 use crate::{cli::Args, common};
-use hillview_platform::win::embed;
+use hillview_platform::win::{embed, system, tray};
+use hillview_platform::RectI;
+use std::path::PathBuf;
+use std::time::SystemTime;
 use hillview_core::config::Config;
 use hillview_core::layout::RectF;
 use hillview_core::sky::{SkyFrame, SkySpace};
@@ -31,6 +34,18 @@ struct App {
     cfg: Config,
     /// 0 none, 1 rain, 2 snow: falling things need a steadier frame rate.
     fx_kind: u8,
+    tray: Option<tray::Tray>,
+    /// Paused from the tray.
+    paused: bool,
+    /// Per monitor: a window covers it completely (nothing to draw).
+    covered: Vec<bool>,
+    on_battery: bool,
+    last_poll: Instant,
+    /// Monitor layout and desktop layer the windows were made for; a change means rebuild.
+    rects_sig: Vec<RectI>,
+    parent_hwnd: isize,
+    cfg_path: Option<PathBuf>,
+    cfg_seen: Option<SystemTime>,
     /// Rendering on a GPU that does not drive the monitors: every presented frame is a cross-GPU
     /// copy, so the extra frame rates for rain and music are kept lower.
     cross_gpu: bool,
@@ -60,7 +75,18 @@ pub fn run(args: Args) -> Result<(), String> {
         eprintln!("{n}");
     }
     let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
-    let mut app = App { args, cfg, fx_kind: 0, cross_gpu: false, audio, audio_busy: false, weather, min_cm_per_px: f32::MAX, time, space: None, mons: Vec::new(), started: Instant::now(), next_frame: Instant::now() };
+    let cfg_seen = cfg_path.as_deref().and_then(common::mtime);
+    let mut app = App {
+        tray: None,
+        paused: false,
+        covered: Vec::new(),
+        on_battery: false,
+        last_poll: Instant::now(),
+        rects_sig: Vec::new(),
+        parent_hwnd: 0,
+        cfg_path,
+        cfg_seen,
+        args, cfg, fx_kind: 0, cross_gpu: false, audio, audio_busy: false, weather, min_cm_per_px: f32::MAX, time, space: None, mons: Vec::new(), started: Instant::now(), next_frame: Instant::now() };
     let r = event_loop.run_app(&mut app).map_err(|e| e.to_string());
     app.mons.clear();
     embed::refresh_wallpaper();
@@ -71,6 +97,8 @@ impl App {
     fn setup(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
         let parent = embed::find_desktop_parent()?;
         eprintln!("desktop layer: {:?} ({:?})", parent.hwnd.0, parent.structure);
+        self.parent_hwnd = parent.hwnd.0 as isize;
+        self.rects_sig = embed::monitor_rects().into_iter().map(|(r, _)| r).collect();
         let instance = hillview_render::desktop_instance();
         let mut gpu: Option<Arc<Gpu>> = None;
         let mut cm: Vec<([f32; 2], [f32; 2])> = Vec::new();
@@ -139,7 +167,94 @@ impl App {
         Ok(())
     }
 
+    /// Once a second: tray choices, monitor changes, Explorer restarts, config edits, full-screen
+    /// windows and the power source.
+    fn poll(&mut self, el: &ActiveEventLoop) {
+        let mut reload = false;
+        let cmds = self.tray.as_ref().map(|t| t.poll()).unwrap_or_default();
+        for c in cmds {
+            match c {
+                tray::TrayCmd::TogglePause => self.paused = !self.paused,
+                tray::TrayCmd::Reload => reload = true,
+                tray::TrayCmd::OpenConfig => {
+                    if let Some(p) = &self.cfg_path {
+                        if !p.exists() {
+                            if let Some(dir) = p.parent() {
+                                let _ = std::fs::create_dir_all(dir);
+                            }
+                            let _ = std::fs::write(p, include_str!("../../../config.example.toml"));
+                        }
+                        system::open_path(&p.to_string_lossy());
+                    }
+                }
+                tray::TrayCmd::ToggleAutostart => {
+                    let on = !system::autostart_enabled();
+                    let exe = std::env::current_exe().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+                    if let Err(e) = system::set_autostart(on, &format!("\"{exe}\" --desktop --seconds 0")) {
+                        eprintln!("autostart: {e}");
+                    }
+                }
+                tray::TrayCmd::Quit => {
+                    el.exit();
+                    return;
+                }
+            }
+        }
+        // The config file was edited.
+        if let Some(p) = self.cfg_path.clone() {
+            let m = common::mtime(&p);
+            if m != self.cfg_seen {
+                self.cfg_seen = m;
+                reload = true;
+            }
+        }
+        if reload {
+            let (mut cfg, mut notes) = common::load_config(self.cfg_path.as_deref());
+            if let Ok(a) = crate::audio::Source::new(&cfg, self.args.audio.as_deref()) {
+                self.audio = a;
+            }
+            let (weather, wnotes) = crate::live::setup(&mut cfg, self.args.weather.as_deref(), true);
+            self.weather = weather;
+            notes.extend(wnotes);
+            for n in &notes {
+                eprintln!("config: {n}");
+            }
+            self.time.set_zone(cfg.zone());
+            self.cfg = cfg;
+            eprintln!("config reloaded");
+        }
+        // Monitors plugged or unplugged, resolution or DPI changed, or Explorer restarted (its
+        // desktop layer is a new window): make the windows again.
+        let rects: Vec<RectI> = embed::monitor_rects().into_iter().map(|(r, _)| r).collect();
+        let stale = self.mons.is_empty() || rects != self.rects_sig || !system::window_alive(self.parent_hwnd);
+        if stale || reload {
+            if stale {
+                eprintln!("desktop changed: rebuilding the wallpaper windows");
+            }
+            self.mons.clear();
+            self.space = None;
+            self.min_cm_per_px = f32::MAX;
+            if let Err(e) = self.setup(el) {
+                eprintln!("rebuild failed ({e}); trying again in a second");
+                self.mons.clear();
+                self.rects_sig.clear();
+            }
+        }
+        let covered = system::covered_by_foreground(&rects);
+        if covered != self.covered {
+            eprintln!("covered monitors: {covered:?}");
+        }
+        self.covered = covered;
+        self.on_battery = system::on_battery();
+        if let Some(t) = &self.tray {
+            t.set_state(self.paused, system::autostart_enabled());
+        }
+    }
+
     fn draw(&mut self) {
+        if self.paused {
+            return;
+        }
         let Some(space) = &self.space else { return };
         let real = self.started.elapsed().as_secs_f64();
         let t = real as f32;
@@ -149,6 +264,9 @@ impl App {
         frame.apply_audio(&self.audio.levels(real), &self.cfg.audio);
         self.audio_busy = frame.audio[3] > 0.0 && frame.audio[..3].iter().any(|l| *l > 0.03);
         for (i, m) in self.mons.iter_mut().enumerate() {
+            if self.covered.get(i).copied().unwrap_or(false) {
+                continue;
+            }
             let (w, h) = (m.config.width, m.config.height);
             let tex = match m.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -177,6 +295,10 @@ impl ApplicationHandler for App {
             el.exit();
             return;
         }
+        self.tray = tray::Tray::new();
+        if self.tray.is_none() {
+            eprintln!("tray: could not create the notification icon");
+        }
         el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
     }
 
@@ -194,11 +316,26 @@ impl ApplicationHandler for App {
             el.exit();
             return;
         }
-        // Redraw at the configured rate, not as fast as the display refreshes (a wallpaper must stay cheap).
         let now = Instant::now();
+        if now.duration_since(self.last_poll) >= Duration::from_millis(1000) {
+            self.last_poll = now;
+            self.poll(el);
+        }
+        // Nothing to draw (paused, or every monitor is covered): just look again in a second.
+        let visible = !self.paused
+            && !self.mons.is_empty()
+            && (self.covered.is_empty() || self.covered.iter().take(self.mons.len()).any(|c| !*c));
+        if !visible {
+            self.next_frame = now + Duration::from_millis(1000);
+            el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+            return;
+        }
+        // Redraw at the configured rate, not as fast as the display refreshes (a wallpaper must stay cheap).
         if now >= self.next_frame {
-            for m in &self.mons {
-                m.window.request_redraw();
+            for (i, m) in self.mons.iter().enumerate() {
+                if !self.covered.get(i).copied().unwrap_or(false) {
+                    m.window.request_redraw();
+                }
             }
             // Clouds are the fastest thing on screen: draw (and present, which is the costly part
             // across GPUs) only when they have moved about one screen pixel; stars twinkle at
@@ -206,13 +343,15 @@ impl ApplicationHandler for App {
             let fastest = (self.cfg.scene.wind.abs() as f64 * hillview_core::sky::WIND_CM_PER_SEC).max(1e-6);
             let by_motion = (self.min_cm_per_px as f64 / fastest).min(0.125);
             let (rain, snow, music) = if self.cross_gpu { (14.0, 10.0, 14.0) } else { (24.0, 15.0, 20.0) };
-            let by_fx = match self.fx_kind {
+            // On battery: no extra frame rate for rain or music.
+            let by_fx = if self.on_battery { f64::MAX } else { match self.fx_kind {
                 1 => 1.0 / rain,
                 2 => 1.0 / snow,
                 _ => f64::MAX,
             }
-            .min(if self.audio_busy { 1.0 / music } else { f64::MAX });
-            let interval = Duration::from_secs_f64((1.0 / self.cfg.display.fps.max(1) as f64).max(by_motion.min(by_fx)));
+            .min(if self.audio_busy { 1.0 / music } else { f64::MAX }) };
+            let fps = if self.on_battery { self.cfg.display.battery_fps.min(self.cfg.display.fps) } else { self.cfg.display.fps };
+            let interval = Duration::from_secs_f64((1.0 / fps.max(1) as f64).max(by_motion.min(by_fx)));
             self.next_frame = (self.next_frame + interval).max(now);
         }
         el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));

@@ -5,3 +5,5 @@
 //! tree so the structure on a real machine (including 24H2) can be checked.
 
 pub mod embed;
+pub mod system;
+pub mod tray;
