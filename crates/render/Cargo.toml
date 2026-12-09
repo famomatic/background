@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 hillview-core = { path = "../core" }
+hillview-worldgen = { path = "../worldgen" }
 wgpu = "31"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"

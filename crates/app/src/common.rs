@@ -4,11 +4,17 @@ use hillview_core::config::Config;
 use hillview_core::layout::Layout;
 use hillview_core::sky::{SkyGap, SkySpace};
 use hillview_core::time::{SystemClock, TimeSource};
-use hillview_render::ShaderFile;
+use hillview_core::sky::{SkyFrame, SkyMonitor};
+use hillview_render::{Gpu, GroundDesc, GroundPass, ShaderFile, SkyPass};
+use hillview_core::layout::RectF;
+use hillview_worldgen::{District, Edge, GroundScene, SceneParams};
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 pub const SKY_SRC: &str = include_str!("../../../shaders/sky.wgsl");
+pub const GROUND_BAKE_SRC: &str = include_str!("../../../shaders/ground_bake.wgsl");
+pub const GROUND_LIGHT_SRC: &str = include_str!("../../../shaders/ground_light.wgsl");
 
 pub fn default_config_path() -> Option<PathBuf> {
     #[cfg(windows)]
@@ -57,11 +63,12 @@ pub fn load_layout(path: Option<&Path>) -> Result<Layout, String> {
     }
 }
 
-pub fn shader_file(dir: Option<&Path>) -> ShaderFile {
+/// A shader that can be overridden from `dir` (or `./shaders`) and reloaded while running.
+pub fn shader_file(dir: Option<&Path>, name: &str, src: &'static str) -> ShaderFile {
     let dir = dir.map(Path::to_path_buf).or_else(|| Path::new("shaders").is_dir().then(|| PathBuf::from("shaders")));
     match dir {
-        Some(d) => ShaderFile::with_override(SKY_SRC, d.join("sky.wgsl")),
-        None => ShaderFile::embedded(SKY_SRC),
+        Some(d) => ShaderFile::with_override(src, d.join(name)),
+        None => ShaderFile::embedded(src),
     }
 }
 
@@ -89,4 +96,130 @@ pub fn time_source_at(cfg: &mut Config, at: Option<&str>) -> Result<TimeSource, 
         cfg.time.start = at.to_string();
     }
     Ok(time_source(cfg))
+}
+
+struct Slot {
+    params: SceneParams,
+    size: (u32, u32),
+    scene: Arc<GroundScene>,
+    rev: u64,
+}
+
+/// Keeps the generated ground scenes: they are rebuilt only when their inputs change.
+#[derive(Default)]
+pub struct GroundCache {
+    slots: Vec<Option<Slot>>,
+    next_rev: u64,
+}
+
+fn default_edges(index: usize) -> (Edge, Edge) {
+    // Neighbouring monitors mirror each other so a harbour sits next to a harbour.
+    if index % 2 == 0 { (Edge::Ridge, Edge::Harbor) } else { (Edge::Harbor, Edge::Ridge) }
+}
+
+fn scene_params(cfg: &Config, index: usize, m: &SkyMonitor) -> Option<SceneParams> {
+    // The horizon is on this monitor only if its bottom edge is at or below it.
+    if m.h <= 0.0 || m.y_top >= m.h {
+        return None;
+    }
+    let mc = cfg.monitors.get(index);
+    let (dl, dr) = default_edges(index);
+    let edge = |s: Option<&String>, d: Edge| s.and_then(|s| Edge::parse(s)).unwrap_or(d);
+    let district = if cfg.display.ground_mode.eq_ignore_ascii_case("split") {
+        mc.and_then(|m| m.district.as_deref()).and_then(District::parse).unwrap_or([District::Downtown, District::Harbor, District::Residential][index % 3])
+    } else {
+        District::Downtown
+    };
+    Some(SceneParams {
+        seed: cfg.scene.seed,
+        aspect: m.w / m.h,
+        horizon: (m.y_top / m.h).clamp(0.12, 0.95),
+        edge_left: edge(mc.and_then(|m| m.edge_left.as_ref()), dl),
+        edge_right: edge(mc.and_then(|m| m.edge_right.as_ref()), dr),
+        district,
+    })
+}
+
+impl GroundCache {
+    /// `first_index` is the index of `mons[0]` among all monitors (edges and districts depend on it).
+    pub fn descs(&mut self, cfg: &Config, mons: &[SkyMonitor], sizes: &[(u32, u32)], first_index: usize) -> Vec<GroundDesc> {
+        self.slots.resize_with(mons.len(), || None);
+        let mut out = Vec::with_capacity(mons.len());
+        for (i, m) in mons.iter().enumerate() {
+            let size = sizes.get(i).copied().unwrap_or((1, 1));
+            let Some(params) = scene_params(cfg, first_index + i, m) else {
+                self.slots[i] = None;
+                out.push(GroundDesc { size, rev: 0, scene: None });
+                continue;
+            };
+            let fresh = self.slots[i].as_ref().is_some_and(|s| s.params == params);
+            if !fresh {
+                self.next_rev += 1;
+                self.slots[i] = Some(Slot { params, size, scene: Arc::new(hillview_worldgen::generate(&params)), rev: self.next_rev });
+            }
+            let s = self.slots[i].as_mut().unwrap();
+            s.size = size;
+            out.push(GroundDesc { size, rev: s.rev, scene: Some(s.scene.clone()) });
+        }
+        out
+    }
+}
+
+/// Sky + ground for a set of monitors.
+pub struct Renderer {
+    pub sky: SkyPass,
+    pub ground: GroundPass,
+    cache: GroundCache,
+}
+
+impl Renderer {
+    pub fn new(gpu: Arc<Gpu>, format: wgpu::TextureFormat, shader_dir: Option<&Path>) -> Result<Renderer, String> {
+        let sky = SkyPass::new(gpu.clone(), format, shader_file(shader_dir, "sky.wgsl", SKY_SRC))?;
+        let ground = GroundPass::new(
+            gpu,
+            shader_file(shader_dir, "ground_bake.wgsl", GROUND_BAKE_SRC),
+            shader_file(shader_dir, "ground_light.wgsl", GROUND_LIGHT_SRC),
+        )?;
+        Ok(Renderer { sky, ground, cache: GroundCache::default() })
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        self.sky.device()
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        self.sky.queue()
+    }
+
+    /// Picks up shader edits. Returns what was reloaded and any error text (the old shader stays).
+    pub fn reload_if_changed(&mut self) -> (bool, Vec<String>) {
+        let mut changed = self.sky.reload_if_changed();
+        changed |= self.ground.reload_if_changed();
+        let errors = [self.sky.last_error.take(), self.ground.last_error.take()].into_iter().flatten().collect();
+        (changed, errors)
+    }
+
+    /// Draws all monitors. `rects` are in `view` pixels; `mons` are their sky-space entries and
+    /// `first_index` the index of `mons[0]` among all monitors.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &mut self,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+        rects: &[RectF],
+        mons: &[SkyMonitor],
+        first_index: usize,
+        cfg: &Config,
+        frame: &SkyFrame,
+        time: f32,
+    ) {
+        let sizes: Vec<(u32, u32)> = rects.iter().map(|r| (r.w.round().max(1.0) as u32, r.h.round().max(1.0) as u32)).collect();
+        let descs = self.cache.descs(cfg, mons, &sizes, first_index);
+        self.ground.sync(&descs);
+        for i in 0..descs.len() {
+            self.ground.light(i, &frame.light);
+        }
+        let lits: Vec<Option<&wgpu::TextureView>> = (0..descs.len()).map(|i| self.ground.lit_view(i)).collect();
+        self.sky.render(view, size, rects, mons, frame, time, &lits);
+    }
 }

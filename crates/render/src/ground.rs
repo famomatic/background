@@ -1,0 +1,358 @@
+//! Ground bake + lighting (PLAN §4.1, §4.2).
+//!
+//! Per monitor: the worldgen triangles are rasterised once into a G-buffer (material, depth,
+//! normal, emissive). A lighting pass turns the G-buffer into `lit` (rgba, alpha 0 = sky) and
+//! only re-runs when the sun has moved a little, so a frame costs one textured quad.
+
+use crate::gpu::Gpu;
+use crate::shaders::ShaderFile;
+use hillview_core::palette::Rgb;
+use hillview_core::sky::GroundLight;
+use hillview_worldgen::{GroundScene, Vertex};
+use std::sync::Arc;
+use wgpu::util::DeviceExt;
+
+pub const LIT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const MATERIAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
+const EMISSIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
+
+/// What to draw on one monitor: its pixel size and, if the horizon is on it, the scene.
+/// `rev` changes whenever `scene` does, so the bake is redone only then.
+#[derive(Clone)]
+pub struct GroundDesc {
+    pub size: (u32, u32),
+    pub rev: u64,
+    pub scene: Option<Arc<GroundScene>>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct LightUniform {
+    dir: [f32; 4],
+    key: [f32; 4],
+    ambient: [f32; 4],
+    haze: [f32; 4],
+    sky: [f32; 4],
+    misc: [f32; 4],
+}
+
+fn c4(c: Rgb, w: f32) -> [f32; 4] {
+    [c.r, c.g, c.b, w]
+}
+
+struct Target {
+    size: (u32, u32),
+    rev: u64,
+    lit_view: wgpu::TextureView,
+    light_bg: wgpu::BindGroup,
+    light_buf: wgpu::Buffer,
+    last: Option<GroundLight>,
+    dirty: bool,
+}
+
+pub struct GroundPass {
+    gpu: Arc<Gpu>,
+    bake_shader: ShaderFile,
+    light_shader: ShaderFile,
+    bake_pipeline: wgpu::RenderPipeline,
+    light_pipeline: wgpu::RenderPipeline,
+    light_layout: wgpu::BindGroupLayout,
+    targets: Vec<Option<Target>>,
+    pub last_error: Option<String>,
+}
+
+fn tex(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: size.0.max(1), height: size.1.max(1), depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+impl GroundPass {
+    pub fn new(gpu: Arc<Gpu>, bake_shader: ShaderFile, light_shader: ShaderFile) -> Result<Self, String> {
+        let float_tex = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let light_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ground light"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                float_tex(1),
+                float_tex(2),
+                float_tex(3),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let bake_pipeline = build_bake(&gpu, &bake_shader.source())?;
+        let light_pipeline = build_light(&gpu, &light_layout, &light_shader.source())?;
+        Ok(Self { gpu, bake_shader, light_shader, bake_pipeline, light_pipeline, light_layout, targets: Vec::new(), last_error: None })
+    }
+
+    /// Rebuilds a pipeline when its shader file changed; a broken edit keeps the old one.
+    /// Returns `true` when something was replaced (everything is then re-baked and re-lit).
+    pub fn reload_if_changed(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(src) = self.bake_shader.poll_changed() {
+            match build_bake(&self.gpu, &src) {
+                Ok(p) => {
+                    self.bake_pipeline = p;
+                    self.last_error = None;
+                    changed = true;
+                }
+                Err(e) => self.last_error = Some(e),
+            }
+        }
+        if let Some(src) = self.light_shader.poll_changed() {
+            match build_light(&self.gpu, &self.light_layout, &src) {
+                Ok(p) => {
+                    self.light_pipeline = p;
+                    self.last_error = None;
+                    changed = true;
+                }
+                Err(e) => self.last_error = Some(e),
+            }
+        }
+        if changed {
+            for t in self.targets.iter_mut().flatten() {
+                t.rev = u64::MAX; // forces a re-bake on the next sync
+            }
+        }
+        changed
+    }
+
+    /// Brings the per-monitor targets in line with `descs`: new size or revision = re-bake.
+    pub fn sync(&mut self, descs: &[GroundDesc]) {
+        self.targets.resize_with(descs.len(), || None);
+        for (i, d) in descs.iter().enumerate() {
+            let Some(scene) = &d.scene else {
+                self.targets[i] = None;
+                continue;
+            };
+            let up_to_date = self.targets[i].as_ref().is_some_and(|t| t.size == d.size && t.rev == d.rev);
+            if !up_to_date {
+                self.targets[i] = Some(self.bake(d.size, d.rev, scene));
+            }
+        }
+    }
+
+    pub fn lit_view(&self, i: usize) -> Option<&wgpu::TextureView> {
+        self.targets.get(i)?.as_ref().map(|t| &t.lit_view)
+    }
+
+    /// Runs the lighting pass for monitor `i` if the light changed noticeably (about 0.1 degrees
+    /// of sun movement, or a visible colour change) or the target was just baked.
+    pub fn light(&mut self, i: usize, l: &GroundLight) {
+        let Some(Some(t)) = self.targets.get_mut(i) else { return };
+        let same = t.last.is_some_and(|p| {
+            let dot = p.sun_dir[0] * l.sun_dir[0] + p.sun_dir[1] * l.sun_dir[1] + p.sun_dir[2] * l.sun_dir[2];
+            let dc = |a: Rgb, b: Rgb| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs());
+            dot > 0.999_998 && dc(p.key, l.key) < 0.004 && dc(p.ambient, l.ambient) < 0.004 && dc(p.haze, l.haze) < 0.004
+        });
+        if same && !t.dirty {
+            return;
+        }
+        let u = LightUniform {
+            dir: [l.sun_dir[0], l.sun_dir[1], l.sun_dir[2], l.night],
+            key: c4(l.key, 0.0),
+            ambient: c4(l.ambient, 0.0),
+            haze: c4(l.haze, 0.0),
+            sky: c4(l.sky, 0.0),
+            misc: [0.55, 0.85, 0.0, 0.0],
+        };
+        self.gpu.queue.write_buffer(&t.light_buf, 0, bytemuck::bytes_of(&u));
+        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("ground light") });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ground light"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.lit_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.light_pipeline);
+            pass.set_bind_group(0, &t.light_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.gpu.queue.submit(Some(enc.finish()));
+        t.last = Some(*l);
+        t.dirty = false;
+    }
+
+    fn bake(&self, size: (u32, u32), rev: u64, scene: &GroundScene) -> Target {
+        let gpu = &self.gpu;
+        let rt = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let mat = tex(gpu, "g material", size, MATERIAL_FORMAT, rt);
+        let depth = tex(gpu, "g depth", size, DEPTH_FORMAT, rt);
+        let normal = tex(gpu, "g normal", size, NORMAL_FORMAT, rt);
+        let emis = tex(gpu, "g emissive", size, EMISSIVE_FORMAT, rt);
+        let lit = tex(gpu, "lit ground", size, LIT_FORMAT, rt);
+        let views: Vec<wgpu::TextureView> = [&mat, &depth, &normal, &emis].iter().map(|t| t.create_view(&Default::default())).collect();
+        let lit_view = lit.create_view(&Default::default());
+
+        let vbuf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ground vertices"),
+            contents: bytemuck::cast_slice(&scene.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("ground bake") });
+        {
+            fn att(view: &wgpu::TextureView, c: wgpu::Color) -> Option<wgpu::RenderPassColorAttachment<'_>> {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(c), store: wgpu::StoreOp::Store },
+                })
+            }
+            let zero = wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+            let flat = wgpu::Color { r: 0.5, g: 0.5, b: 0.0, a: 0.0 };
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ground bake"),
+                color_attachments: &[att(&views[0], zero), att(&views[1], zero), att(&views[2], flat), att(&views[3], zero)],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.bake_pipeline);
+            pass.set_vertex_buffer(0, vbuf.slice(..));
+            pass.draw(0..scene.vertices.len() as u32, 0..1);
+        }
+        gpu.queue.submit(Some(enc.finish()));
+
+        let light_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ground light uniform"),
+            size: std::mem::size_of::<LightUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let light_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ground light bind group"),
+            layout: &self.light_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&views[0]) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&views[1]) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&views[2]) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&views[3]) },
+                wgpu::BindGroupEntry { binding: 4, resource: light_buf.as_entire_binding() },
+            ],
+        });
+        // The G-buffer textures live on inside the bind group.
+        Target { size, rev, lit_view, light_bg, light_buf, last: None, dirty: true }
+    }
+}
+
+fn build_bake(gpu: &Gpu, wgsl: &str) -> Result<wgpu::RenderPipeline, String> {
+    let device = &gpu.device;
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ground_bake.wgsl"),
+        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("ground bake"),
+        bind_group_layouts: &[],
+        immediate_size: 0,
+    });
+    let target = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("ground bake"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32, 4 => Uint32, 5 => Float32x4
+                ],
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[target(MATERIAL_FORMAT), target(DEPTH_FORMAT), target(NORMAL_FORMAT), target(EMISSIVE_FORMAT)],
+        }),
+        // Triangles come from the generator with mixed winding: draw both sides.
+        primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    match pollster::block_on(scope.pop()) {
+        Some(e) => Err(e.to_string()),
+        None => Ok(pipeline),
+    }
+}
+
+fn build_light(gpu: &Gpu, layout: &wgpu::BindGroupLayout, wgsl: &str) -> Result<wgpu::RenderPipeline, String> {
+    let device = &gpu.device;
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ground_light.wgsl"),
+        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+    });
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("ground light"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("ground light"),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(LIT_FORMAT.into())],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    match pollster::block_on(scope.pop()) {
+        Some(e) => Err(e.to_string()),
+        None => Ok(pipeline),
+    }
+}

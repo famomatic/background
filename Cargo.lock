@@ -621,6 +621,7 @@ dependencies = [
  "hillview-core",
  "hillview-platform",
  "hillview-render",
+ "hillview-worldgen",
  "png",
  "wgpu",
  "winit",
@@ -651,8 +652,16 @@ dependencies = [
  "bytemuck",
  "chrono",
  "hillview-core",
+ "hillview-worldgen",
  "pollster",
  "wgpu",
+]
+
+[[package]]
+name = "hillview-worldgen"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
 ]
 
 [[package]]

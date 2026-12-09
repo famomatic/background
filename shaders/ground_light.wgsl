@@ -1,0 +1,186 @@
+// P2 lighting pass: G-buffer + sun -> lit ground (rgba, alpha 0 where the sky shows).
+// Runs when the sun moves a little, not every frame. Toon ramp with soft steps, a rim light
+// on silhouettes against the sky, atmospheric haze by depth band, thin outlines up close.
+
+struct Light {
+    dir: vec4<f32>,      // xyz: direction to the sun (x right, y up, z toward the viewer), w: night 0..1
+    key: vec4<f32>,      // sunlit colour
+    ambient: vec4<f32>,  // shaded colour
+    haze: vec4<f32>,     // horizon haze
+    sky: vec4<f32>,      // colour of the sky seen in glass
+    misc: vec4<f32>,     // x: outline strength, y: haze strength, zw: unused
+};
+
+@group(0) @binding(0) var g_mat: texture_2d<u32>;
+@group(0) @binding(1) var g_depth: texture_2d<f32>;
+@group(0) @binding(2) var g_norm: texture_2d<f32>;
+@group(0) @binding(3) var g_emis: texture_2d<f32>;
+@group(0) @binding(4) var<uniform> L: Light;
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    // One oversized triangle covering the target.
+    let p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+
+fn hex(c: u32) -> vec3<f32> {
+    return vec3<f32>(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0;
+}
+
+// Base colour of a material (kind << 4 | variant), authored in sRGB.
+fn albedo(kind: u32, v: u32) -> vec3<f32> {
+    switch kind {
+        case 1u: { // mountain, far to near
+            if (v == 1u) { return hex(0x8791c0u); }
+            if (v == 2u) { return hex(0x7480b2u); }
+            return hex(0x606c9eu);
+        }
+        case 2u: { if (v == 1u) { return hex(0xcbb994u); } return hex(0x77a068u); } // plain / embankment
+        case 3u: { // walls
+            switch v {
+                case 0u: { return hex(0xeadfc8u); }
+                case 1u: { return hex(0xcfd3dbu); }
+                case 2u: { return hex(0xd9a98fu); }
+                case 3u: { return hex(0xbac6d8u); }
+                case 4u: { return hex(0xe2d9ccu); }
+                default: { return hex(0xa4adbcu); }
+            }
+        }
+        case 4u: { // roofs
+            switch v {
+                case 0u: { return hex(0x6f4f58u); }
+                case 1u: { return hex(0x4d5a70u); }
+                case 2u: { return hex(0x865f4eu); }
+                default: { return hex(0x596473u); }
+            }
+        }
+        case 5u: { return hex(0x35759fu); }  // water
+        case 6u: { if (v == 1u) { return hex(0x477f4cu); } return hex(0x2c5a3bu); } // foliage
+        case 7u: { return hex(0xcab68cu); }  // road
+        case 8u: { if (v == 1u) { return hex(0x2e2a2eu); } return hex(0x4a3a30u); } // trunk / pole
+        case 9u: { // hulls and ship parts
+            switch v {
+                case 0u: { return hex(0x8c3c3cu); }
+                case 1u: { return hex(0x30496au); }
+                case 2u: { return hex(0x7b7b83u); }
+                case 3u: { return hex(0x303b4bu); }
+                case 4u: { return hex(0xe8e2d6u); }
+                default: { return hex(0xb24c3cu); }
+            }
+        }
+        case 10u: { // steel, wood, antennas
+            if (v == 1u) { return hex(0x7e7566u); }
+            if (v == 2u) { return hex(0x8c9099u); }
+            return hex(0x676c74u);
+        }
+        case 11u: { if (v == 1u) { return hex(0x4c7c58u); } return hex(0x2b4b3bu); } // hills (foreground darkest)
+        default: { return vec3<f32>(1.0, 0.0, 1.0); }
+    }
+}
+
+fn load_mat(p: vec2<i32>, dims: vec2<i32>) -> u32 {
+    if (p.x < 0 || p.y < 0 || p.x >= dims.x || p.y >= dims.y) { return 0u; }
+    return textureLoad(g_mat, p, 0).r;
+}
+
+fn load_depth(p: vec2<i32>, dims: vec2<i32>) -> f32 {
+    let q = clamp(p, vec2<i32>(0), dims - vec2<i32>(1));
+    return textureLoad(g_depth, q, 0).r;
+}
+
+// Shades one pixel. Returns rgb and coverage (0 = sky).
+fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
+    let m = load_mat(p, dims);
+    if (m == 0u) { return vec4<f32>(0.0); }
+    let kind = m >> 4u;
+    let variant = m & 15u;
+    let depth = load_depth(p, dims);
+    let ne = textureLoad(g_norm, p, 0).rg * 2.0 - 1.0;
+    let n = vec3<f32>(ne.x, ne.y, sqrt(max(1.0 - dot(ne, ne), 0.0)));
+    let em = textureLoad(g_emis, p, 0).rg;
+
+    var base = albedo(kind, variant);
+    // Panes: glass reflecting the sky, a little darker than the wall.
+    if (kind == 3u && em.x > 0.5) {
+        base = mix(base * 0.62, L.sky.rgb * 0.85, 0.55);
+    }
+
+    // Wrapped lambert, then a toon ramp with soft steps.
+    let d = dot(n, normalize(L.dir.xyz)) * 0.5 + 0.5;
+    let t1 = smoothstep(0.36, 0.42, d);
+    let t2 = smoothstep(0.62, 0.68, d);
+    let lit = 0.55 * t1 + 0.45 * t2;
+    var col = base * mix(L.ambient.rgb, L.key.rgb, lit);
+
+    // Water takes the sky's colour near the horizon and is darker nearby.
+    if (kind == 5u) {
+        col = mix(col, L.sky.rgb, 0.35);
+    }
+
+    // Atmospheric perspective: far things sink into the haze and lose saturation.
+    var fog = pow(clamp(1.0 - depth, 0.0, 1.0), 1.35) * L.misc.y;
+    if (kind == 5u) { fog = fog * 0.6; } // the sea stays readable out to the horizon
+    let luma = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+    col = mix(col, vec3<f32>(luma), fog * 0.35);
+    col = mix(col, L.haze.rgb, fog);
+
+    // Outline: a thin dark line where a nearer surface meets something farther or different.
+    var edge = false;
+    var sky_side = false;
+    let sun2 = normalize(vec2<f32>(L.dir.x, -L.dir.y) + vec2<f32>(1e-4, 0.0));
+    let off = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1));
+    for (var k = 0; k < 4; k = k + 1) {
+        let q = p + off[k];
+        let mq = load_mat(q, dims);
+        if (mq == 0u) {
+            edge = true;
+            if (dot(vec2<f32>(off[k]), sun2) > 0.3) { sky_side = true; }
+        } else {
+            let dq = load_depth(q, dims);
+            if (abs(dq - depth) > 0.02 && depth > dq) { edge = true; }
+            else if ((mq >> 4u) != kind && depth >= dq) { edge = true; }
+        }
+    }
+    if (edge) {
+        let strength = smoothstep(0.30, 0.90, depth) * L.misc.x;
+        col = col * (1.0 - strength);
+    }
+    // Rim light: silhouettes against the sky on the sun's side catch the key colour.
+    if (sky_side) {
+        let back = clamp(-L.dir.z, 0.0, 1.0) * clamp(L.dir.y * 3.0 + 1.0, 0.0, 1.0);
+        col = col + L.key.rgb * 0.55 * back * (0.4 + 0.6 * depth);
+    }
+    return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let dims = vec2<i32>(textureDimensions(g_mat));
+    let p = vec2<i32>(frag.xy);
+    // Pixels on a boundary are averaged over their 3x3 neighbourhood: cheap anti-aliasing for
+    // the integer G-buffer, and soft coverage against the sky.
+    let m0 = load_mat(p, dims);
+    let d0 = load_depth(p, dims);
+    var boundary = false;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let q = p + vec2<i32>(x, y);
+            if (load_mat(q, dims) != m0 || abs(load_depth(q, dims) - d0) > 0.02) { boundary = true; }
+        }
+    }
+    if (!boundary) {
+        return shade(p, dims);
+    }
+    var acc = vec3<f32>(0.0);
+    var cov = 0.0;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let s = shade(p + vec2<i32>(x, y), dims);
+            acc = acc + s.rgb * s.a;
+            cov = cov + s.a;
+        }
+    }
+    if (cov < 0.001) { return vec4<f32>(0.0); }
+    return vec4<f32>(acc / cov, cov / 9.0);
+}

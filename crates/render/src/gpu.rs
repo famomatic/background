@@ -32,13 +32,33 @@ impl Gpu {
     }
 
     pub fn with_instance(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Arc<Gpu>, String> {
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower, // a wallpaper must stay cheap
-            compatible_surface: surface,
-            force_fallback_adapter: false,
-            ..Default::default()
-        }))
-        .map_err(|e| format!("no usable GPU adapter: {e}"))?;
+        Self::with_instance_preferring(instance, surface, None)
+    }
+
+    /// `prefer` = PCI `(vendor, device)` of the GPU to use if it is available and can present to
+    /// `surface`: the one that drives the monitors (see `embed::display_adapter`). Otherwise the
+    /// low-power GPU is used, a wallpaper must stay cheap.
+    pub fn with_instance_preferring(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        prefer: Option<(u32, u32)>,
+    ) -> Result<Arc<Gpu>, String> {
+        let preferred = prefer.and_then(|(vendor, device)| {
+            pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all())).into_iter().find(|a| {
+                let i = a.get_info();
+                i.vendor == vendor && i.device == device && surface.is_none_or(|s| a.is_surface_supported(s))
+            })
+        });
+        let adapter = match preferred {
+            Some(a) => a,
+            None => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: surface,
+                force_fallback_adapter: false,
+                ..Default::default()
+            }))
+            .map_err(|e| format!("no usable GPU adapter: {e}"))?,
+        };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("hillview"),
             ..Default::default()

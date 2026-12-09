@@ -7,7 +7,7 @@ use hillview_core::config::Config;
 use hillview_core::layout::RectF;
 use hillview_core::sky::{SkyFrame, SkySpace};
 use hillview_core::time::TimeSource;
-use hillview_render::{Gpu, SkyPass};
+use hillview_render::Gpu;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::{
@@ -23,7 +23,7 @@ struct Mon {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    pass: SkyPass,
+    pass: common::Renderer,
 }
 
 struct App {
@@ -33,6 +33,7 @@ struct App {
     space: Option<SkySpace>,
     mons: Vec<Mon>,
     started: Instant,
+    next_frame: Instant,
 }
 
 pub fn run(args: Args) -> Result<(), String> {
@@ -43,7 +44,7 @@ pub fn run(args: Args) -> Result<(), String> {
         eprintln!("config: {n}");
     }
     let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
-    let mut app = App { args, cfg, time, space: None, mons: Vec::new(), started: Instant::now() };
+    let mut app = App { args, cfg, time, space: None, mons: Vec::new(), started: Instant::now(), next_frame: Instant::now() };
     let r = event_loop.run_app(&mut app).map_err(|e| e.to_string());
     app.mons.clear();
     embed::refresh_wallpaper();
@@ -74,7 +75,7 @@ impl App {
             let gpu = match &gpu {
                 Some(g) => g.clone(),
                 None => {
-                    let g = Gpu::with_instance(instance.clone(), Some(&surface))?;
+                    let g = Gpu::with_instance_preferring(instance.clone(), Some(&surface), embed::display_adapter())?;
                     eprintln!("GPU: {}", g.describe());
                     gpu = Some(g.clone());
                     g
@@ -104,7 +105,7 @@ impl App {
                 [rect.width() as f32 * cm_per_px, rect.height() as f32 * cm_per_px],
             ));
             surface.configure(&gpu.device, &config);
-            let pass = SkyPass::new(gpu, config.format, common::shader_file(self.args.shader_dir.as_deref()))?;
+            let pass = common::Renderer::new(gpu, config.format, self.args.shader_dir.as_deref())?;
             self.mons.push(Mon { window, surface, config, pass });
         }
         self.space = Some(common::sky_space(&self.cfg, &cm));
@@ -128,7 +129,7 @@ impl App {
             };
             let view = tex.texture.create_view(&Default::default());
             let whole = RectF { x: 0.0, y: 0.0, w: w as f32, h: h as f32 };
-            m.pass.render(&view, (w, h), &[whole], &space.monitors[i..=i], &frame, t);
+            m.pass.draw(&view, (w, h), &[whole], &space.monitors[i..=i], i, &self.cfg, &frame, t);
             m.window.pre_present_notify();
             m.pass.queue().present(tex);
         }
@@ -145,7 +146,7 @@ impl ApplicationHandler for App {
             el.exit();
             return;
         }
-        el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(33)));
+        el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -162,9 +163,15 @@ impl ApplicationHandler for App {
             el.exit();
             return;
         }
-        for m in &self.mons {
-            m.window.request_redraw();
+        // Redraw at the configured rate, not as fast as the display refreshes (a wallpaper must stay cheap).
+        let now = Instant::now();
+        if now >= self.next_frame {
+            for m in &self.mons {
+                m.window.request_redraw();
+            }
+            let interval = Duration::from_secs_f64(1.0 / self.cfg.display.fps.max(1) as f64);
+            self.next_frame = (self.next_frame + interval).max(now);
         }
-        el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(33)));
+        el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
     }
 }

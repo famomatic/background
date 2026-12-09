@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 hillview-core = { path = "../core" }
 hillview-render = { path = "../render" }
+hillview-worldgen = { path = "../worldgen" }
 wgpu = "31"
 winit = "0.30"
 png = "0.17"

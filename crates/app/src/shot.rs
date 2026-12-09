@@ -3,7 +3,7 @@
 use crate::{cli::Args, common};
 use hillview_core::sky::SkyFrame;
 use hillview_render::offscreen::{Offscreen, FORMAT};
-use hillview_render::{Gpu, SkyPass};
+use hillview_render::Gpu;
 use std::path::Path;
 
 pub fn run(args: &Args, out: &Path) -> Result<(), String> {
@@ -17,14 +17,14 @@ pub fn run(args: &Args, out: &Path) -> Result<(), String> {
     let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
     let gpu = Gpu::new(None)?;
     eprintln!("GPU: {}", gpu.describe());
-    let pass = SkyPass::new(gpu.clone(), FORMAT, common::shader_file(args.shader_dir.as_deref()))?;
+    let mut renderer = common::Renderer::new(gpu.clone(), FORMAT, args.shader_dir.as_deref())?;
     let rects = layout.fit_to_window(size.0, size.1, 20.0);
     let space = common::sky_space(&cfg, &common::layout_monitors(&layout));
     let drift = args.seconds.unwrap_or(0) as f64;
     let frame = SkyFrame::compute(&space, &cfg, time.now(), drift);
     eprintln!("time {}  sun elevation {:.1} deg  sun {:?}  moon {:?} phase {:.2}", time.now_local(), frame.sun_elevation, frame.sun, frame.moon, frame.moon_phase);
     let off = Offscreen::new(&gpu, size);
-    pass.render(&off.view, size, &rects, &space.monitors, &frame, drift as f32);
+    renderer.draw(&off.view, size, &rects, &space.monitors, 0, &cfg, &frame, drift as f32);
     let rgba = off.read_rgba(&gpu)?;
     write_png(out, size, &rgba)
 }

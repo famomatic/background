@@ -11,7 +11,8 @@ Dynamic wallpaper: a cartoon city seen from a hill. See [PLAN.md](PLAN.md).
 | Time scale + time zone, sun, accent-colour logic | done in `hillview-core` (unit tested) |
 | Writing the OS accent colour on Windows | not written; run `tools/accent-spike.ps1` first (PLAN §15.3) |
 | P1 sky, sun, moon (phase), stars, clouds shared across monitors | done (offscreen tests + checked on the real desktop; ground is a flat placeholder until P2) |
-| P2 ground: city, hills, baking, lighting | next |
+| P2 ground: worldgen, G-buffer bake, toon lighting, harbour/ridge edges, duplicate/split | done (no windows lit yet: P3) |
+| P3 night + lit windows, bloom, god rays | next |
 
 ## Try it
 
@@ -23,6 +24,7 @@ cargo test --workspace
 
 Try a time of day: add `--at 2026-12-05T17:20:00` (config time zone) to `--preview` or `--screenshot`;
 with `--screenshot`, `--seconds N` is how far the clouds have drifted.
+`display.ground_mode = "split"` (config) shows a different district on each monitor.
 
 Preview keys: `[` `]` change the time speed, `Home` back to real time, `Esc` quit.
 Edit `shaders/monitors.wgsl`, the layout file or `config.toml` while it runs and
@@ -41,3 +43,11 @@ it stops after `--seconds` (0 = until killed).
    Expected: a different colour behind the icons on every monitor.
    If it fails or looks wrong, run it with `--dump` and send the output (PLAN §8.1, 24H2 layout).
 2. `tools/accent-spike.ps1` (PLAN §15.3).
+
+## Notes
+
+- `--desktop` renders on the GPU that drives the primary monitor (DXGI), not the "low power" one:
+  presenting from another adapter copied every frame through system memory and kept the
+  integrated GPU about 97 % busy here. On the display GPU (RTX 3080) it is about 1-6 % at 30 fps
+  (noisy counters, a weaker GPU will show more).
+- The frame rate follows `display.fps` in both preview and desktop mode.

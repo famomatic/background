@@ -1,7 +1,7 @@
 // P1 sky: gradient, stars, sun, moon, and the cumulus field.
 // Everything is drawn in "sky space" (centimetres): x along the layout, y up from the
 // horizon, so the sun, moon and clouds line up across monitors. Colours are authored
-// in sRGB and written as-is. Below the horizon is a flat placeholder until P2.
+// in sRGB and written as-is. The ground comes from the lit-ground texture (ground_*.wgsl).
 
 struct Globals {
     win: vec4<f32>,      // window w, h, time (s), degrees of elevation per cm
@@ -17,16 +17,21 @@ struct Globals {
     dims: vec4<f32>,     // sky width (cm), lattice cells across, edge softness, -
 };
 @group(0) @binding(0) var<uniform> g: Globals;
+@group(1) @binding(0) var lit: texture_2d<f32>;       // this monitor's lit ground (alpha 0 = sky)
+@group(1) @binding(1) var lit_s: sampler;
+@group(1) @binding(2) var clouds: texture_2d<f32>;    // premultiplied cloud layer, drawn at low resolution by fs_cloud
 
 struct Inst {
     @location(0) rect: vec4<f32>, // window pixels: x, y, w, h (y down)
     @location(1) sky: vec4<f32>,  // sky x of the left edge, height of the top edge, w, h (cm)
+    @location(2) flags: vec4<f32>, // x: 1 = the monitor has lit ground
 };
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) sky: vec4<f32>,
+    @location(2) @interpolate(flat) flags: vec4<f32>,
 };
 
 @vertex
@@ -42,6 +47,7 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Inst) -> VsOut {
     o.pos = vec4<f32>(ndc, 0.0, 1.0);
     o.uv = uv;
     o.sky = inst.sky;
+    o.flags = inst.flags;
     return o;
 }
 
@@ -197,23 +203,53 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
     col = col + g.sun_col.rgb * 0.35 * exp(-sd * 0.5) * g.sun.z;
     col = mix(col, g.sun_col.rgb, disc);
 
-    // Clouds.
-    let d = density(pos);
-    let soft = g.dims.z;
-    let a = smoothstep(0.0, soft, d);
-    if (a > 0.001) {
-        let cc = cloud_color(pos, d);
-        // Fade into the haze near the horizon.
-        let haze = 1.0 - smoothstep(0.0, 0.12, pos.y * g.win.w / 60.0);
-        let cloud = mix(cc, g.horizon.rgb, haze * 0.5);
-        col = mix(col, cloud, a * (1.0 - 0.6 * haze));
-    }
+    // Clouds come from the low-resolution layer (premultiplied).
+    let cl = textureSampleLevel(clouds, lit_s, i.uv, 0.0);
+    col = col * (1.0 - cl.a) + cl.rgb;
 
-    // Placeholder ground (P2 replaces it): dark, with a soft edge at the horizon.
-    let ground = mix(g.horizon.rgb * 0.32, g.zenith.rgb * 0.25, 0.4);
-    col = mix(col, ground, 1.0 - smoothstep(-px, px, pos.y));
+    // Ground: the baked and lit scene on monitors that hold the horizon; a flat fill elsewhere.
+    if (i.flags.x > 0.5) {
+        let gl = textureSampleLevel(lit, lit_s, i.uv, 0.0);
+        col = mix(col, gl.rgb, gl.a);
+    } else {
+        let ground = mix(g.horizon.rgb * 0.32, g.zenith.rgb * 0.25, 0.4);
+        col = mix(col, ground, 1.0 - smoothstep(-px, px, pos.y));
+    }
 
     // Break up banding.
     col = col + (hashf(i.pos.xy) - 0.5) / 255.0;
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+
+// ---- cloud layer ----------------------------------------------------------------------
+
+// The cloud pass fills a whole texture per monitor, so it needs no window size.
+@vertex
+fn vs_cloud(@builtin(vertex_index) vi: u32, inst: Inst) -> VsOut {
+    var corner = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+    );
+    let uv = corner[vi];
+    var o: VsOut;
+    o.pos = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    o.uv = uv;
+    o.sky = inst.sky;
+    o.flags = inst.flags;
+    return o;
+}
+
+// Premultiplied cumulus colour and coverage at this pixel of the monitor.
+@fragment
+fn fs_cloud(i: VsOut) -> @location(0) vec4<f32> {
+    let pos = vec2<f32>(i.sky.x + i.uv.x * i.sky.z, i.sky.y - i.uv.y * i.sky.w);
+    let d = density(pos);
+    let a = smoothstep(0.0, g.dims.z, d);
+    if (a < 0.001) { return vec4<f32>(0.0); }
+    let cc = cloud_color(pos, d);
+    // Fade into the haze near the horizon.
+    let haze = 1.0 - smoothstep(0.0, 0.12, pos.y * g.win.w / 60.0);
+    let cloud = mix(cc, g.horizon.rgb, haze * 0.5);
+    let alpha = a * (1.0 - 0.6 * haze);
+    return vec4<f32>(cloud * alpha, alpha);
 }

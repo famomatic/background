@@ -201,3 +201,34 @@ unsafe fn class_of(h: HWND) -> String {
     let n = GetClassNameW(h, &mut buf).max(0) as usize;
     String::from_utf16_lossy(&buf[..n.min(buf.len())])
 }
+
+/// PCI ids `(vendor, device)` of the GPU that drives the primary monitor.
+///
+/// Rendering on any other GPU makes every frame cross adapters (copied through system memory by
+/// the compositor): about 100 ms of GPU time per frame on a 4K + 1440p pair here, i.e. 97 %
+/// busy at 30 fps on the integrated GPU while the monitors hang off the discrete one.
+pub fn display_adapter() -> Option<(u32, u32)> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut first_with_output = None;
+        for i in 0.. {
+            let Ok(adapter) = factory.EnumAdapters1(i) else { break };
+            let Ok(desc) = adapter.GetDesc1() else { continue };
+            for o in 0.. {
+                let Ok(output) = adapter.EnumOutputs(o) else { break };
+                let Ok(od) = output.GetDesc() else { continue };
+                if !od.AttachedToDesktop.as_bool() {
+                    continue;
+                }
+                let ids = (desc.VendorId, desc.DeviceId);
+                // The primary monitor's origin is (0, 0).
+                if od.DesktopCoordinates.left == 0 && od.DesktopCoordinates.top == 0 {
+                    return Some(ids);
+                }
+                first_with_output.get_or_insert(ids);
+            }
+        }
+        first_with_output
+    }
+}

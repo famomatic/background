@@ -31,6 +31,8 @@ struct Globals {
 struct Instance {
     rect: [f32; 4],
     sky: [f32; 4],
+    /// x: 1 when the monitor has a lit-ground texture.
+    flags: [f32; 4],
 }
 
 const MAX_MONITORS: usize = 16;
@@ -43,12 +45,35 @@ fn rgb4(c: Rgb, w: f32) -> [f32; 4] {
     [c.r, c.g, c.b, w]
 }
 
+/// Per-monitor cloud layer, drawn at a fraction of the monitor's resolution (soft edges do not
+/// need more) and redrawn only when the clouds or the light have visibly changed.
+struct CloudTarget {
+    size: (u32, u32),
+    view: wgpu::TextureView,
+}
+
+/// Clouds are drawn at this fraction of the width and height.
+const CLOUD_SCALE: f32 = 0.5;
+/// How far the clouds may drift before the layer is redrawn (cm); other inputs use `CLOUD_EPS`.
+const CLOUD_WIND_STEP: f32 = 0.04;
+const CLOUD_EPS: f32 = 0.01;
+
 pub struct SkyPass {
     gpu: Arc<Gpu>,
     format: wgpu::TextureFormat,
     shader: ShaderFile,
     pipeline: wgpu::RenderPipeline,
+    cloud_pipeline: wgpu::RenderPipeline,
+    cloud_targets: Vec<Option<CloudTarget>>,
+    /// The cloud inputs of the last cloud redraw, to tell when the layer is stale.
+    cloud_key: Option<Globals>,
+    /// Bumped on every shader reload so the clouds are redrawn with the new code.
+    cloud_force: bool,
     layout: wgpu::BindGroupLayout,
+    ground_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    /// A transparent 1x1 stand-in for monitors without ground.
+    empty: wgpu::TextureView,
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     instances: wgpu::Buffer,
@@ -86,8 +111,79 @@ impl SkyPass {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let pipeline = build_pipeline(&gpu, &layout, format, &shader.source())?;
-        Ok(Self { gpu, format, shader, pipeline, layout, globals, bind_group, instances, last_error: None })
+        let ground_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sky ground"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ground sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let empty_tex = gpu.device.create_texture_with_data(
+            &gpu.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("no ground"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &[0, 0, 0, 0],
+        );
+        let empty = empty_tex.create_view(&Default::default());
+        let (pipeline, cloud_pipeline) = build_pipelines(&gpu, &[&layout, &ground_layout], format, &shader.source())?;
+        Ok(Self {
+            gpu,
+            format,
+            shader,
+            pipeline,
+            cloud_pipeline,
+            cloud_targets: Vec::new(),
+            cloud_key: None,
+            cloud_force: true,
+            layout,
+            ground_layout,
+            sampler,
+            empty,
+            globals,
+            bind_group,
+            instances,
+            last_error: None,
+        })
     }
 
     pub fn queue(&self) -> &wgpu::Queue {
@@ -101,9 +197,11 @@ impl SkyPass {
     /// Rebuilds the pipeline if the shader file changed; a broken shader keeps the old one.
     pub fn reload_if_changed(&mut self) -> bool {
         let Some(src) = self.shader.poll_changed() else { return false };
-        match build_pipeline(&self.gpu, &self.layout, self.format, &src) {
-            Ok(p) => {
+        match build_pipelines(&self.gpu, &[&self.layout, &self.ground_layout], self.format, &src) {
+            Ok((p, c)) => {
                 self.pipeline = p;
+                self.cloud_pipeline = c;
+                self.cloud_force = true;
                 self.last_error = None;
                 true
             }
@@ -115,23 +213,36 @@ impl SkyPass {
     }
 
     /// Draws one quad per entry of `rects` (window pixels), each showing the matching
-    /// `monitors` entry of the sky space. `time` is real seconds (star twinkle).
+    /// `monitors` entry of the sky space, with that monitor's lit ground (if any) on top.
+    /// `time` is real seconds (star twinkle).
     pub fn render(
-        &self,
+        &mut self,
         view: &wgpu::TextureView,
         size: (u32, u32),
         rects: &[RectF],
         monitors: &[SkyMonitor],
         frame: &SkyFrame,
         time: f32,
+        ground: &[Option<&wgpu::TextureView>],
     ) {
         let n = rects.len().min(monitors.len()).min(MAX_MONITORS);
         let inst: Vec<Instance> = (0..n)
             .map(|i| Instance {
                 rect: [rects[i].x, rects[i].y, rects[i].w, rects[i].h],
                 sky: [monitors[i].x0, monitors[i].y_top, monitors[i].w, monitors[i].h],
+                flags: [if ground.get(i).is_some_and(|g| g.is_some()) { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
             })
             .collect();
+        // Cloud layer: (re)create targets on size changes, redraw when stale.
+        self.cloud_targets.resize_with(n, || None);
+        let mut resized = false;
+        for i in 0..n {
+            let want = (((rects[i].w * CLOUD_SCALE).round() as u32).max(16), ((rects[i].h * CLOUD_SCALE).round() as u32).max(16));
+            if self.cloud_targets[i].as_ref().is_none_or(|t| t.size != want) {
+                self.cloud_targets[i] = Some(self.new_cloud_target(want));
+                resized = true;
+            }
+        }
         let cells = (frame.width / CLOUD_CELL_CM).round().max(3.0);
         let globals = Globals {
             win: [size.0 as f32, size.1 as f32, time, frame.deg_per_cm_v],
@@ -151,6 +262,26 @@ impl SkyPass {
         if !inst.is_empty() {
             q.write_buffer(&self.instances, 0, bytemuck::cast_slice(&inst));
         }
+        if n > 0 && (resized || self.cloud_force || self.cloud_stale(&globals)) {
+            self.draw_clouds(n);
+            self.cloud_key = Some(globals);
+            self.cloud_force = false;
+        }
+        let bind_groups: Vec<wgpu::BindGroup> = (0..n)
+            .map(|i| {
+                let v = ground.get(i).copied().flatten().unwrap_or(&self.empty);
+                let c = &self.cloud_targets[i].as_ref().expect("cloud target").view;
+                self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("sky ground bind group"),
+                    layout: &self.ground_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(v) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(c) },
+                    ],
+                })
+            })
+            .collect();
         let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sky") });
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -170,18 +301,90 @@ impl SkyPass {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 pass.set_vertex_buffer(0, self.instances.slice(..));
-                pass.draw(0..6, 0..n as u32);
+                for (i, bg) in bind_groups.iter().enumerate() {
+                    pass.set_bind_group(1, bg, &[]);
+                    pass.draw(0..6, i as u32..i as u32 + 1);
+                }
             }
         }
         q.submit(Some(enc.finish()));
     }
 }
 
-fn build_pipeline(
+impl SkyPass {
+    fn new_cloud_target(&self, size: (u32, u32)) -> CloudTarget {
+        let tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("clouds"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        CloudTarget { size, view: tex.create_view(&Default::default()) }
+    }
+
+    /// True when anything the cloud layer depends on moved visibly since it was last drawn.
+    /// Everything except `win` (window size and star time) and the unused slots matters.
+    fn cloud_stale(&self, g: &Globals) -> bool {
+        let Some(k) = &self.cloud_key else { return true };
+        let (a, b) = (bytemuck::cast_slice::<_, f32>(std::slice::from_ref(g)), bytemuck::cast_slice::<_, f32>(std::slice::from_ref(k)));
+        // `win` is the first vec4 (size, time, degrees per cm): only the last of those matters.
+        let wind_slot = 4 * 9 + 3; // params.w
+        a.iter().zip(b).enumerate().any(|(i, (x, y))| match i {
+            0..=2 => false,
+            _ if i == wind_slot => (x - y).abs() >= CLOUD_WIND_STEP,
+            _ => (x - y).abs() > CLOUD_EPS,
+        })
+    }
+
+    /// Redraws every monitor's cloud layer.
+    fn draw_clouds(&self, n: usize) {
+        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("clouds") });
+        for i in 0..n {
+            let Some(t) = &self.cloud_targets[i] else { continue };
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clouds"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.cloud_pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_vertex_buffer(0, self.instances.slice(..));
+            pass.draw(0..6, i as u32..i as u32 + 1);
+        }
+        self.gpu.queue.submit(Some(enc.finish()));
+    }
+}
+
+fn build_pipelines(
     gpu: &Gpu,
-    layout: &wgpu::BindGroupLayout,
+    layouts: &[&wgpu::BindGroupLayout],
     format: wgpu::TextureFormat,
     wgsl: &str,
+) -> Result<(wgpu::RenderPipeline, wgpu::RenderPipeline), String> {
+    let main = build_pipeline(gpu, layouts, format, wgsl, "vs", "fs", "sky")?;
+    // The cloud pass only reads the globals (group 0).
+    let clouds = build_pipeline(gpu, &layouts[..1], wgpu::TextureFormat::Rgba16Float, wgsl, "vs_cloud", "fs_cloud", "clouds")?;
+    Ok((main, clouds))
+}
+
+fn build_pipeline(
+    gpu: &Gpu,
+    layouts: &[&wgpu::BindGroupLayout],
+    format: wgpu::TextureFormat,
+    wgsl: &str,
+    vs: &str,
+    fs: &str,
+    label: &str,
 ) -> Result<wgpu::RenderPipeline, String> {
     let device = &gpu.device;
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -191,25 +394,25 @@ fn build_pipeline(
     });
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("sky"),
-        bind_group_layouts: &[Some(layout)],
+        bind_group_layouts: &layouts.iter().map(|l| Some(*l)).collect::<Vec<_>>(),
         immediate_size: 0,
     });
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("sky"),
+        label: Some(label),
         layout: Some(&pl),
         vertex: wgpu::VertexState {
             module: &module,
-            entry_point: Some("vs"),
+            entry_point: Some(vs),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<Instance>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4],
             })],
         },
         fragment: Some(wgpu::FragmentState {
             module: &module,
-            entry_point: Some("fs"),
+            entry_point: Some(fs),
             compilation_options: Default::default(),
             targets: &[Some(format.into())],
         }),

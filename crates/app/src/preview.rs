@@ -3,7 +3,7 @@
 use crate::{cli::Args, common};
 use hillview_core::{config::Config, layout::Layout, time::TimeSource};
 use hillview_core::sky::SkyFrame;
-use hillview_render::{Gpu, SkyPass};
+use hillview_render::Gpu;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -22,7 +22,7 @@ struct Gfx {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    pass: SkyPass,
+    pass: common::Renderer,
 }
 
 struct App {
@@ -38,6 +38,7 @@ struct App {
     started: Instant,
     last_poll: Instant,
     last_title: String,
+    next_frame: Instant,
 }
 
 pub fn run(args: Args) -> Result<(), String> {
@@ -59,6 +60,7 @@ pub fn run(args: Args) -> Result<(), String> {
         started: Instant::now(),
         last_poll: Instant::now(),
         last_title: String::new(),
+        next_frame: Instant::now(),
     };
     for n in &app.notes {
         eprintln!("config: {n}");
@@ -110,10 +112,11 @@ impl App {
             }
         }
         if let Some(g) = &mut self.gfx {
-            if g.pass.reload_if_changed() {
+            let (changed, errors) = g.pass.reload_if_changed();
+            if changed {
                 eprintln!("shader reloaded");
             }
-            if let Some(e) = g.pass.last_error.take() {
+            for e in errors {
                 eprintln!("shader error (previous shader kept):\n{e}");
             }
         }
@@ -160,7 +163,7 @@ impl App {
         let space = common::sky_space(&self.cfg, &common::layout_monitors(&self.layout));
         let real = self.started.elapsed().as_secs_f64();
         let frame = SkyFrame::compute(&space, &self.cfg, self.time.now(), real);
-        g.pass.render(&view, (w, h), &rects, &space.monitors, &frame, real as f32);
+        g.pass.draw(&view, (w, h), &rects, &space.monitors, 0, &self.cfg, &frame, real as f32);
         g.window.pre_present_notify();
         g.pass.queue().present(tex);
     }
@@ -217,7 +220,7 @@ impl ApplicationHandler for App {
             config.format = f;
         }
         surface.configure(&gpu.device, &config);
-        let pass = match SkyPass::new(gpu, config.format, common::shader_file(self.args.shader_dir.as_deref())) {
+        let pass = match common::Renderer::new(gpu, config.format, self.args.shader_dir.as_deref()) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("error: shader: {e}");
@@ -256,9 +259,14 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.poll_files();
-        if let Some(g) = &self.gfx {
-            g.window.request_redraw();
+        // Redraw at the configured rate, not as fast as the display refreshes.
+        let now = Instant::now();
+        if now >= self.next_frame {
+            if let Some(g) = &self.gfx {
+                g.window.request_redraw();
+            }
+            self.next_frame = (self.next_frame + self.frame_interval()).max(now);
         }
-        el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + self.frame_interval()));
+        el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
     }
 }

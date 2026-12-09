@@ -162,6 +162,24 @@ pub struct SkyFrame {
     /// Degrees of elevation per cm, for the sky gradient.
     pub deg_per_cm_v: f32,
     pub width: f32,
+    pub light: GroundLight,
+}
+
+/// What the ground lighting pass needs (PLAN §4.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundLight {
+    /// Unit vector to the sun in the viewer's frame: x right, y up, z toward the viewer.
+    pub sun_dir: [f32; 3],
+    /// 0 = daylight, 1 = night.
+    pub night: f32,
+    /// Colour of sunlit surfaces.
+    pub key: Rgb,
+    /// Colour of shaded surfaces.
+    pub ambient: Rgb,
+    /// Horizon haze (far things fade into it).
+    pub haze: Rgb,
+    /// Sky colour reflected by glass and water.
+    pub sky: Rgb,
 }
 
 /// Cloud drift in cm per second at `wind = 1`.
@@ -191,6 +209,20 @@ impl SkyFrame {
         let sun_vis = smoothstep(-6.0, -0.5, el as f32);
 
         let wind = cfg.scene.wind * WIND_CM_PER_SEC * real_seconds;
+        // Sun direction in the viewer's frame. Facing the sun puts it behind the scene (z < 0).
+        let d_az = ((sun.azimuth - space.view_azimuth + 540.0).rem_euclid(360.0) - 180.0).to_radians();
+        let e = el.to_radians();
+        let sun_dir = [(d_az.sin() * e.cos()) as f32, e.sin() as f32, (-d_az.cos() * e.cos()) as f32];
+        let horizon = palette::sky_horizon(el);
+        let zenith = palette::ramp(palette::SKY_ZENITH, el);
+        let light = GroundLight {
+            sun_dir,
+            night: night,
+            key: palette::ramp(palette::CLOUD_LIT, el),
+            ambient: palette::ramp(palette::CLOUD_SHADE, el),
+            haze: horizon,
+            sky: Rgb::new((zenith.r + horizon.r) / 2.0, (zenith.g + horizon.g) / 2.0, (zenith.b + horizon.b) / 2.0),
+        };
         SkyFrame {
             sun: Body { x: sx, y: sy, visible: sun_vis },
             sun_elevation: el,
@@ -209,6 +241,7 @@ impl SkyFrame {
             wind_offset: wind.rem_euclid(space.width as f64) as f32,
             deg_per_cm_v: space.deg_per_cm_v as f32,
             width: space.width,
+            light,
         }
     }
 }
@@ -299,6 +332,30 @@ mod tests {
         // winter noon sun is due south: it lands mid-sky and inside the picture
         assert!((noon.sun.x - space.width / 2.0).abs() < 4.0, "{noon:?}");
         assert!(noon.sun.y > 0.0 && noon.sun.y < space.monitors[0].y_top, "{noon:?}");
+    }
+
+    #[test]
+    fn ground_light_direction_follows_the_sun() {
+        let cfg = Config::default(); // looking south from Seoul
+        let space = SkySpace::new(&[mon(0.0, 0.0)], &cfg.scene, SkyGap::Ignore);
+        let at = |t: &str| SkyFrame::compute(&space, &cfg, utc(t), 0.0).light;
+        let noon = at("2026-12-05T03:23:00Z");
+        // Due south and 30 degrees up while we look south: in front, so behind the scene.
+        assert!(noon.sun_dir[0].abs() < 0.1 && noon.sun_dir[1] > 0.4 && noon.sun_dir[2] < -0.6, "{noon:?}");
+        let morning = at("2026-12-04T23:30:00Z"); // 08:30 KST, sun in the south-east = left
+        let evening = at("2026-12-05T08:00:00Z"); // 17:00 KST, south-west = right
+        assert!(morning.sun_dir[0] < -0.2, "{morning:?}");
+        assert!(evening.sun_dir[0] > 0.2, "{evening:?}");
+        let len = |d: [f32; 3]| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        for l in [noon, morning, evening] {
+            assert!((len(l.sun_dir) - 1.0).abs() < 1e-4);
+        }
+        // Facing north, the same sun is behind the viewer.
+        let mut north = cfg.clone();
+        north.scene.view_azimuth = 0.0;
+        let nspace = SkySpace::new(&[mon(0.0, 0.0)], &north.scene, SkyGap::Ignore);
+        let behind = SkyFrame::compute(&nspace, &north, utc("2026-12-05T03:23:00Z"), 0.0).light;
+        assert!(behind.sun_dir[2] > 0.6, "{behind:?}");
     }
 
     #[test]
