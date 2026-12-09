@@ -29,6 +29,8 @@ struct Mon {
 struct App {
     args: Args,
     cfg: Config,
+    /// Smallest centimetres-per-rendered-pixel over the monitors: sets how often motion is visible.
+    min_cm_per_px: f32,
     time: TimeSource,
     space: Option<SkySpace>,
     mons: Vec<Mon>,
@@ -44,7 +46,7 @@ pub fn run(args: Args) -> Result<(), String> {
         eprintln!("config: {n}");
     }
     let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
-    let mut app = App { args, cfg, time, space: None, mons: Vec::new(), started: Instant::now(), next_frame: Instant::now() };
+    let mut app = App { args, cfg, min_cm_per_px: f32::MAX, time, space: None, mons: Vec::new(), started: Instant::now(), next_frame: Instant::now() };
     let r = event_loop.run_app(&mut app).map_err(|e| e.to_string());
     app.mons.clear();
     embed::refresh_wallpaper();
@@ -82,7 +84,13 @@ impl App {
                 }
             };
             let size = window.inner_size();
-            let rs = self.cfg.display.render_scale.clamp(0.25, 1.0);
+            let info = gpu.adapter.get_info();
+            let cross = embed::display_adapter().is_some_and(|d| d != (info.vendor, info.device));
+            // 0 = auto: presenting across GPUs is the expensive part, so render at half size then.
+            let rs = match self.cfg.display.render_scale {
+                x if x <= 0.0 => if cross { 0.5 } else { 1.0 },
+                x => x.clamp(0.25, 1.0),
+            };
             let sw = ((size.width as f32 * rs).round() as u32).max(1);
             let sh = ((size.height as f32 * rs).round() as u32).max(1);
             let mut config = surface
@@ -102,6 +110,7 @@ impl App {
                 primary_scale = scale;
             }
             let cm_per_px = 2.54 / (96.0 * scale);
+            self.min_cm_per_px = self.min_cm_per_px.min(cm_per_px / rs);
             let pos_cm_per_px = 2.54 / (96.0 * primary_scale);
             cm.push((
                 [rect.left as f32 * pos_cm_per_px, rect.top as f32 * pos_cm_per_px],
@@ -172,7 +181,12 @@ impl ApplicationHandler for App {
             for m in &self.mons {
                 m.window.request_redraw();
             }
-            let interval = Duration::from_secs_f64(1.0 / self.cfg.display.fps.max(1) as f64);
+            // Clouds are the fastest thing on screen: draw (and present, which is the costly part
+            // across GPUs) only when they have moved about one rendered pixel; stars twinkle at
+            // >= 8 fps, so never slower than that.
+            let fastest = (self.cfg.scene.wind.abs() as f64 * hillview_core::sky::WIND_CM_PER_SEC).max(1e-6);
+            let by_motion = (self.min_cm_per_px as f64 / fastest).min(0.125);
+            let interval = Duration::from_secs_f64((1.0 / self.cfg.display.fps.max(1) as f64).max(by_motion));
             self.next_frame = (self.next_frame + interval).max(now);
         }
         el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
