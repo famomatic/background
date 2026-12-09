@@ -12,6 +12,7 @@ Dynamic wallpaper: a cartoon city seen from a hill. See [PLAN.md](PLAN.md).
 | Writing the OS accent colour on Windows | not written; run `tools/accent-spike.ps1` first (PLAN §15.3) |
 | P1 sky, sun, moon (phase), stars, clouds shared across monitors | done (offscreen tests + checked on the real desktop; ground is a flat placeholder until P2) |
 | P2 ground: worldgen, G-buffer bake, toon lighting, harbour/ridge edges, duplicate/split | done (no windows lit yet: P3) |
+| P2.5 place search + weather (Open-Meteo): cloud cover, overcast, fog; rain/snow particles come in P3.5 | done (opt-in, see below) |
 | P3 night + lit windows, bloom, god rays | next |
 
 ## Try it
@@ -21,6 +22,12 @@ cargo run -p hillview -- --preview --layout layouts/two-far.toml
 cargo run -p hillview -- --layout layouts/stacked.toml --screenshot out.png   # no display needed
 cargo test --workspace
 ```
+
+Place and weather (both off the network unless you ask): `hillview --search 원주` lists matching places;
+put `query = "원주시"` under `[location]` to use one (the name is sent to Open-Meteo once and cached).
+`[weather] enabled = true` fetches the current weather for those coordinates every 15 minutes (cached,
+fair weather after 3 h without data, never with a scaled or fixed clock). `--weather rain` or
+`[weather] override = "fog"` forces a preset with no network.
 
 Try a time of day: add `--at 2026-12-05T17:20:00` (config time zone) to `--preview` or `--screenshot`;
 with `--screenshot`, `--seconds N` is how far the clouds have drifted.

@@ -28,6 +28,7 @@ struct Gfx {
 struct App {
     args: Args,
     cfg: Config,
+    weather: crate::live::WeatherSource,
     notes: Vec<String>,
     cfg_path: Option<PathBuf>,
     cfg_seen: Option<SystemTime>,
@@ -46,8 +47,12 @@ pub fn run(args: Args) -> Result<(), String> {
     let (cfg, notes) = common::load_config(cfg_path.as_deref());
     let layout = common::load_layout(args.layout.as_deref())?;
     let mut cfg = cfg;
+    let (weather, wnotes) = crate::live::setup(&mut cfg, args.weather.as_deref(), true);
+    let mut notes = notes;
+    notes.extend(wnotes);
     let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
     let mut app = App {
+        weather,
         cfg_seen: cfg_path.as_deref().and_then(common::mtime),
         layout_seen: args.layout.as_deref().and_then(common::mtime),
         args,
@@ -84,7 +89,10 @@ impl App {
             let m = common::mtime(&p);
             if m != self.cfg_seen {
                 self.cfg_seen = m;
-                let (cfg, notes) = common::load_config(Some(&p));
+                let (mut cfg, mut notes) = common::load_config(Some(&p));
+                let (weather, wnotes) = crate::live::setup(&mut cfg, self.args.weather.as_deref(), true);
+                self.weather = weather;
+                notes.extend(wnotes);
                 for n in &notes {
                     eprintln!("config: {n}");
                 }
@@ -162,7 +170,8 @@ impl App {
         let rects = self.layout.fit_to_window(w, h, 20.0);
         let space = common::sky_space(&self.cfg, &common::layout_monitors(&self.layout));
         let real = self.started.elapsed().as_secs_f64();
-        let frame = SkyFrame::compute(&space, &self.cfg, self.time.now(), real);
+        let mut frame = SkyFrame::compute(&space, &self.cfg, self.time.now(), real);
+        frame.apply_weather(&self.weather.current(self.time.is_real_time()));
         g.pass.draw(&view, (w, h), &rects, &space.monitors, 0, &self.cfg, &frame, real as f32);
         g.window.pre_present_notify();
         g.pass.queue().present(tex);

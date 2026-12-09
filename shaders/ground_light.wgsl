@@ -8,7 +8,7 @@ struct Light {
     ambient: vec4<f32>,  // shaded colour
     haze: vec4<f32>,     // horizon haze
     sky: vec4<f32>,      // colour of the sky seen in glass
-    misc: vec4<f32>,     // x: outline strength, y: haze strength, zw: unused
+    misc: vec4<f32>,     // x: outline strength, y: haze strength, z: fog density, w: unused
 };
 
 @group(0) @binding(0) var g_mat: texture_2d<u32>;
@@ -119,8 +119,9 @@ fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     }
 
     // Atmospheric perspective: far things sink into the haze and lose saturation.
-    var fog = pow(clamp(1.0 - depth, 0.0, 1.0), 1.35) * L.misc.y;
-    if (kind == 5u) { fog = fog * 0.6; } // the sea stays readable out to the horizon
+    // Fog also reaches the near ground: the falloff flattens as it thickens.
+    var fog = clamp(pow(clamp(1.0 - depth, 0.0, 1.0), mix(1.35, 0.4, L.misc.z)) * (L.misc.y + 0.9 * L.misc.z), 0.0, 1.0);
+    if (kind == 5u) { fog = fog * mix(0.6, 1.0, L.misc.z); } // the sea stays readable out to the horizon
     let luma = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
     col = mix(col, vec3<f32>(luma), fog * 0.35);
     col = mix(col, L.haze.rgb, fog);

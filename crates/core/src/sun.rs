@@ -87,6 +87,30 @@ pub fn sun_position(t: DateTime<Utc>, lat: f64, lon: f64) -> SunPos {
     SunPos { elevation, azimuth }
 }
 
+/// Sunrise and sunset (sun centre at -0.833 degrees) within the 24 hours from `day_start`.
+/// `None` for a missing event (polar day or night).
+pub fn sun_events(day_start: DateTime<Utc>, lat: f64, lon: f64) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
+    const H: f64 = -0.833;
+    let el = |m: f64| sun_position(day_start + chrono::Duration::milliseconds((m * 60_000.0) as i64), lat, lon).elevation - H;
+    let (mut rise, mut set) = (None, None);
+    let mut prev = el(0.0);
+    for k in 1..=288 {
+        let (m0, m1) = ((k - 1) as f64 * 5.0, k as f64 * 5.0);
+        let cur = el(m1);
+        if prev <= 0.0 && cur > 0.0 || prev > 0.0 && cur <= 0.0 {
+            let (mut lo, mut hi) = (m0, m1);
+            for _ in 0..24 {
+                let mid = (lo + hi) / 2.0;
+                if (el(mid) > 0.0) == (cur > 0.0) { hi = mid } else { lo = mid }
+            }
+            let t = day_start + chrono::Duration::milliseconds((hi * 60_000.0) as i64);
+            if cur > 0.0 { rise.get_or_insert(t); } else { set.get_or_insert(t); }
+        }
+        prev = cur;
+    }
+    (rise, set)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +176,28 @@ mod tests {
             let p = sun_position(utc("2026-12-05T12:00:00Z"), lat, 0.0);
             assert!(p.elevation.is_finite() && p.azimuth.is_finite());
         }
+    }
+
+    #[test]
+    fn sun_events_seoul_winter_and_summer() {
+        use chrono::TimeZone;
+        // Seoul 2026-12-10: sunrise about 07:36 KST, sunset about 17:15 KST. Day starts 00:00 KST = 15:00 UTC.
+        let d = Utc.with_ymd_and_hms(2026, 12, 9, 15, 0, 0).unwrap();
+        let (r, s) = sun_events(d, 37.5665, 126.9780);
+        let (r, s) = (r.unwrap(), s.unwrap());
+        let kst = |t: DateTime<Utc>| (t + chrono::Duration::hours(9)).hour() * 60 + (t + chrono::Duration::hours(9)).minute();
+        assert!((kst(r) as i32 - (7 * 60 + 36)).abs() <= 6, "sunrise {r}");
+        assert!((kst(s) as i32 - (17 * 60 + 15)).abs() <= 6, "sunset {s}");
+        // Summer days are longer.
+        let d = Utc.with_ymd_and_hms(2026, 6, 20, 15, 0, 0).unwrap();
+        let (r2, s2) = sun_events(d, 37.5665, 126.9780);
+        assert!(s2.unwrap() - r2.unwrap() > s - r + chrono::Duration::hours(3));
+    }
+
+    #[test]
+    fn polar_night_has_no_events() {
+        use chrono::TimeZone;
+        let d = Utc.with_ymd_and_hms(2026, 12, 21, 0, 0, 0).unwrap();
+        assert_eq!(sun_events(d, 80.0, 0.0), (None, None));
     }
 }

@@ -63,6 +63,14 @@ impl Rgb {
     }
 
     /// WCAG relative luminance.
+    pub fn lerp(self, o: Rgb, t: f32) -> Rgb {
+        Rgb::new(self.r + (o.r - self.r) * t, self.g + (o.g - self.g) * t, self.b + (o.b - self.b) * t)
+    }
+
+    pub fn scale(self, k: f32) -> Rgb {
+        Rgb::new(self.r * k, self.g * k, self.b * k)
+    }
+
     pub fn luminance(self) -> f32 {
         0.2126 * to_linear(self.r) + 0.7152 * to_linear(self.g) + 0.0722 * to_linear(self.b)
     }

@@ -15,6 +15,8 @@ hillview-worldgen = { path = "../worldgen" }
 wgpu = "31"
 winit = "0.30"
 png = "0.17"
+ureq = "3"
+serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 hillview-platform = { path = "../platform" }

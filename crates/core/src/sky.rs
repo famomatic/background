@@ -9,6 +9,7 @@ use crate::config::{Config, Scene};
 use crate::moon::moon_position;
 use crate::palette::{self, Rgb};
 use crate::sun::sun_position;
+use crate::weather::{Precip, WeatherState};
 use chrono::{DateTime, Utc};
 
 /// How the gaps between monitors count for the sky (`display.sky_gap`).
@@ -180,6 +181,8 @@ pub struct GroundLight {
     pub haze: Rgb,
     /// Sky colour reflected by glass and water.
     pub sky: Rgb,
+    /// Fog density 0..1: pulls the haze in so even near things fade.
+    pub fog: f32,
 }
 
 /// Cloud drift in cm per second at `wind = 1`.
@@ -222,6 +225,7 @@ impl SkyFrame {
             ambient: palette::ramp(palette::CLOUD_SHADE, el),
             haze: horizon,
             sky: Rgb::new((zenith.r + horizon.r) / 2.0, (zenith.g + horizon.g) / 2.0, (zenith.b + horizon.b) / 2.0),
+            fog: 0.0,
         };
         SkyFrame {
             sun: Body { x: sx, y: sy, visible: sun_vis },
@@ -237,12 +241,45 @@ impl SkyFrame {
             cloud_shade: palette::ramp(palette::CLOUD_SHADE, el),
             star_alpha: smoothstep(-3.0, -12.0, el as f32),
             night,
-            cloud_cover: 0.30,
+            cloud_cover: WeatherState::CLEAR.cloud_cover,
             wind_offset: wind.rem_euclid(space.width as f64) as f32,
             deg_per_cm_v: space.deg_per_cm_v as f32,
             width: space.width,
             light,
         }
+    }
+}
+
+impl SkyFrame {
+    /// Bends the clear-sky frame to the weather (PLAN §18.4). Clear weather is the identity.
+    pub fn apply_weather(&mut self, w: &WeatherState) {
+        // `CLEAR` is the baseline: its cover (0.30) must leave the frame unchanged.
+        let o = w.overcast();
+        let fog = w.fog.clamp(0.0, 1.0);
+        self.cloud_cover = w.cloud_cover;
+        let grey = |c: Rgb, k: f32| {
+            let l = c.luminance();
+            c.lerp(Rgb::new(l, l, l), k)
+        };
+        let mute = (0.55 * o + 0.45 * fog).min(0.85);
+        // Overcast: clouds lose their lit side and darken, rain makes them heavier.
+        let heavy = if w.precip == Precip::None { 0.0 } else { 0.2 * w.intensity };
+        self.cloud_lit = grey(self.cloud_lit, 0.5 * o).lerp(self.cloud_shade, 0.45 * o).scale(1.0 - 0.15 * heavy - 0.1 * fog);
+        self.cloud_shade = grey(self.cloud_shade, 0.4 * o).scale(1.0 - 0.3 * heavy);
+        // Sky: duller, and fog pulls the zenith down to the haze.
+        self.horizon = grey(self.horizon, mute).scale(1.0 - 0.1 * o);
+        self.zenith = grey(self.zenith, mute).lerp(self.horizon, 0.7 * fog).scale(1.0 - 0.18 * o);
+        self.glow_strength *= 1.0 - 0.75 * o.max(fog);
+        self.sun.visible *= 1.0 - 0.9 * o.max(fog);
+        self.moon.visible *= 1.0 - 0.85 * o.max(fog);
+        let veil = ((w.cloud_cover - WeatherState::CLEAR.cloud_cover) / 0.7).clamp(0.0, 1.0);
+        self.star_alpha *= 1.0 - 0.95 * (veil * veil).max(fog);
+        let l = &mut self.light;
+        l.key = grey(l.key, 0.5 * o).scale(1.0 - 0.65 * o.max(0.5 * fog));
+        l.ambient = grey(l.ambient, 0.4 * o).scale(1.0 + 0.15 * o);
+        l.haze = self.horizon;
+        l.sky = Rgb::new((self.zenith.r + self.horizon.r) / 2.0, (self.zenith.g + self.horizon.g) / 2.0, (self.zenith.b + self.horizon.b) / 2.0);
+        l.fog = fog;
     }
 }
 
@@ -378,5 +415,24 @@ mod tests {
         assert_eq!(SkyGap::parse("ignore"), Some(SkyGap::Ignore));
         assert_eq!(SkyGap::parse(" Physical "), Some(SkyGap::Physical));
         assert_eq!(SkyGap::parse("x"), None);
+    }
+
+    #[test]
+    fn clear_weather_changes_nothing_and_bad_weather_darkens() {
+        let cfg = Config::default();
+        let space = SkySpace::new(&[mon(0.0, 0.0)], &scene(), SkyGap::Ignore);
+        let t = utc("2026-12-05T03:00:00Z");
+        let base = SkyFrame::compute(&space, &cfg, t, 0.0);
+        let mut f = base.clone();
+        f.apply_weather(&WeatherState::CLEAR);
+        assert_eq!(f, base);
+        let mut storm = base.clone();
+        storm.apply_weather(&WeatherState::preset("storm").unwrap());
+        assert!(storm.light.key.luminance() < base.light.key.luminance() * 0.6, "light dims");
+        assert!(storm.sun.visible < base.sun.visible * 0.3, "sun hidden by cloud");
+        assert!(storm.cloud_cover > 0.95);
+        let mut fog = base.clone();
+        fog.apply_weather(&WeatherState::preset("fog").unwrap());
+        assert!(fog.light.fog > 0.8 && base.light.fog == 0.0);
     }
 }

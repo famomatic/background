@@ -11,6 +11,8 @@ pub struct Args {
     pub shader_dir: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
     pub size: Option<(u32, u32)>,
+    pub search: Option<String>,
+    pub weather: Option<String>,
     pub help: bool,
 }
 
@@ -18,11 +20,14 @@ pub const USAGE: &str = "\
 hillview --preview [--layout FILE] [--config FILE] [--shader-dir DIR]
          [--screenshot OUT.png [--size WxH]]
 hillview --desktop [--seconds N]
+hillview --search NAME
 
   --preview        run in an ordinary window
   --desktop        Windows only: one wgpu window per monitor behind the desktop icons (P0 spike)
   --seconds N      --desktop: stop after N seconds (default 20, 0 = until killed);
                    --screenshot: real seconds the clouds have drifted (default 0)
+  --weather NAME   clear | cloudy | fog | rain | snow | storm: use this weather (no network)
+  --search NAME    list matching places (Open-Meteo) and exit
   --at TIME        start at this local time, e.g. 2026-12-05T17:20:00 (config time zone)
   --layout FILE    virtual monitor layout (default: layouts/single.toml)
   --config FILE    config.toml (default: the per-user config folder)
@@ -41,6 +46,8 @@ pub fn parse<I: IntoIterator<Item = String>>(it: I) -> Result<Args, String> {
         match arg.as_str() {
             "--preview" => a.preview = true,
             "--desktop" => a.desktop = true,
+            "--weather" => a.weather = Some(value(&mut it, &arg)?),
+            "--search" => a.search = Some(value(&mut it, &arg)?),
             "--at" => a.at = Some(value(&mut it, &arg)?),
             "--seconds" => a.seconds = Some(value(&mut it, &arg)?.parse().map_err(|_| "bad --seconds")?),
             "--layout" => a.layout = Some(value(&mut it, &arg)?.into()),

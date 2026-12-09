@@ -14,6 +14,10 @@ pub fn run(args: &Args, out: &Path) -> Result<(), String> {
     for n in notes {
         eprintln!("config: {n}");
     }
+    let (mut weather, wnotes) = crate::live::setup(&mut cfg, args.weather.as_deref(), false);
+    for n in wnotes {
+        eprintln!("{n}");
+    }
     let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
     let gpu = Gpu::new(None)?;
     eprintln!("GPU: {}", gpu.describe());
@@ -21,7 +25,8 @@ pub fn run(args: &Args, out: &Path) -> Result<(), String> {
     let rects = layout.fit_to_window(size.0, size.1, 20.0);
     let space = common::sky_space(&cfg, &common::layout_monitors(&layout));
     let drift = args.seconds.unwrap_or(0) as f64;
-    let frame = SkyFrame::compute(&space, &cfg, time.now(), drift);
+    let mut frame = SkyFrame::compute(&space, &cfg, time.now(), drift);
+    frame.apply_weather(&weather.current(time.is_real_time()));
     eprintln!("time {}  sun elevation {:.1} deg  sun {:?}  moon {:?} phase {:.2}", time.now_local(), frame.sun_elevation, frame.sun, frame.moon, frame.moon_phase);
     let off = Offscreen::new(&gpu, size);
     renderer.draw(&off.view, size, &rects, &space.monitors, 0, &cfg, &frame, drift as f32);

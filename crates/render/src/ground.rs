@@ -180,7 +180,7 @@ impl GroundPass {
         let same = t.last.is_some_and(|p| {
             let dot = p.sun_dir[0] * l.sun_dir[0] + p.sun_dir[1] * l.sun_dir[1] + p.sun_dir[2] * l.sun_dir[2];
             let dc = |a: Rgb, b: Rgb| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs());
-            dot > 0.999_998 && dc(p.key, l.key) < 0.004 && dc(p.ambient, l.ambient) < 0.004 && dc(p.haze, l.haze) < 0.004
+            dot > 0.999_998 && dc(p.key, l.key) < 0.004 && dc(p.ambient, l.ambient) < 0.004 && dc(p.haze, l.haze) < 0.004 && (p.fog - l.fog).abs() < 0.01
         });
         if same && !t.dirty {
             return;
@@ -191,7 +191,7 @@ impl GroundPass {
             ambient: c4(l.ambient, 0.0),
             haze: c4(l.haze, 0.0),
             sky: c4(l.sky, 0.0),
-            misc: [0.55, 0.85, 0.0, 0.0],
+            misc: [0.55 * (1.0 - 0.6 * l.fog), 0.85 + 0.15 * l.fog, l.fog, 0.0],
         };
         self.gpu.queue.write_buffer(&t.light_buf, 0, bytemuck::bytes_of(&u));
         let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("ground light") });

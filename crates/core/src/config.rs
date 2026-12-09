@@ -11,10 +11,30 @@ use serde::Deserialize;
 pub struct Location {
     pub latitude: f64,
     pub longitude: f64,
+    /// A place name to search for (PLAN §18.2). When set it wins over latitude/longitude.
+    pub query: String,
+    /// Language of the place names the search returns.
+    pub language: String,
 }
 impl Default for Location {
     fn default() -> Self {
-        Self { latitude: 37.5665, longitude: 126.9780 }
+        Self { latitude: 37.5665, longitude: 126.9780, query: String::new(), language: "ko".into() }
+    }
+}
+
+/// `[weather]` (PLAN §18.3). Off by default: nothing leaves the machine unless enabled.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Weather {
+    pub enabled: bool,
+    /// "", or clear | cloudy | fog | rain | snow | storm: use this instead of live data.
+    #[serde(rename = "override")]
+    pub override_: String,
+    pub refresh_minutes: u32,
+}
+impl Default for Weather {
+    fn default() -> Self {
+        Self { enabled: false, override_: String::new(), refresh_minutes: 15 }
     }
 }
 
@@ -147,6 +167,7 @@ pub struct MonitorCfg {
 #[serde(default)]
 pub struct Config {
     pub location: Location,
+    pub weather: Weather,
     pub scene: Scene,
     pub display: Display,
     pub audio: Audio,
@@ -200,6 +221,14 @@ impl Config {
         if self.os_accent.min_interval_sec < 30.0 {
             w.push(Warning("os_accent.min_interval_sec raised to 30 (system UI is re-themed on every change)".into()));
             self.os_accent.min_interval_sec = 30.0;
+        }
+        if !self.weather.override_.trim().is_empty() && crate::weather::WeatherState::preset(&self.weather.override_).is_none() {
+            w.push(Warning(format!("weather.override `{}` is unknown (clear|cloudy|fog|rain|snow|storm); ignored", self.weather.override_)));
+            self.weather.override_.clear();
+        }
+        if self.weather.refresh_minutes < 5 {
+            w.push(Warning("weather.refresh_minutes raised to 5".into()));
+            self.weather.refresh_minutes = 5;
         }
         if self.display.fps == 0 {
             self.display.fps = d.display.fps;

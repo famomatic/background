@@ -29,6 +29,7 @@ struct Mon {
 struct App {
     args: Args,
     cfg: Config,
+    weather: crate::live::WeatherSource,
     /// Smallest centimetres-per-rendered-pixel over the monitors: sets how often motion is visible.
     min_cm_per_px: f32,
     time: TimeSource,
@@ -45,8 +46,12 @@ pub fn run(args: Args) -> Result<(), String> {
     for n in &notes {
         eprintln!("config: {n}");
     }
+    let (weather, wnotes) = crate::live::setup(&mut cfg, args.weather.as_deref(), true);
+    for n in &wnotes {
+        eprintln!("{n}");
+    }
     let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
-    let mut app = App { args, cfg, min_cm_per_px: f32::MAX, time, space: None, mons: Vec::new(), started: Instant::now(), next_frame: Instant::now() };
+    let mut app = App { args, cfg, weather, min_cm_per_px: f32::MAX, time, space: None, mons: Vec::new(), started: Instant::now(), next_frame: Instant::now() };
     let r = event_loop.run_app(&mut app).map_err(|e| e.to_string());
     app.mons.clear();
     embed::refresh_wallpaper();
@@ -128,7 +133,8 @@ impl App {
         let Some(space) = &self.space else { return };
         let real = self.started.elapsed().as_secs_f64();
         let t = real as f32;
-        let frame = SkyFrame::compute(space, &self.cfg, self.time.now(), real);
+        let mut frame = SkyFrame::compute(space, &self.cfg, self.time.now(), real);
+        frame.apply_weather(&self.weather.current(self.time.is_real_time()));
         for (i, m) in self.mons.iter_mut().enumerate() {
             let (w, h) = (m.config.width, m.config.height);
             let tex = match m.surface.get_current_texture() {

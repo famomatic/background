@@ -7,3 +7,4 @@ pub mod palette;
 pub mod sky;
 pub mod sun;
 pub mod time;
+pub mod weather;

@@ -1,5 +1,6 @@
 mod cli;
 mod common;
+mod live;
 #[cfg(windows)]
 mod desktop;
 mod preview;
@@ -17,7 +18,9 @@ fn main() {
         print!("{}", cli::USAGE);
         return;
     }
-    let result = if let Some(out) = args.screenshot.clone() {
+    let result = if let Some(q) = args.search.clone() {
+        search(&q, args.config.as_deref())
+    } else if let Some(out) = args.screenshot.clone() {
         shot::run(&args, &out)
     } else if args.preview {
         preview::run(args)
@@ -37,4 +40,18 @@ fn main() {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
+}
+
+/// `--search NAME`: lists what the place search finds, so the user can pick a good `query`.
+fn search(query: &str, config: Option<&std::path::Path>) -> Result<(), String> {
+    let cfg_path = config.map(|p| p.to_path_buf()).or_else(common::default_config_path);
+    let (cfg, _) = common::load_config(cfg_path.as_deref());
+    let places = live::search_places(query, &cfg.location.language)?;
+    if places.is_empty() {
+        println!("nothing found for `{query}`");
+    }
+    for p in places {
+        println!("{}  ({:.3}, {:.3})  {}", p.label(), p.latitude, p.longitude, p.timezone);
+    }
+    Ok(())
 }

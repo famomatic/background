@@ -1,6 +1,14 @@
 [location]
 latitude = 37.5665
 longitude = 126.9780
+# query = "원주시"          # 지역 이름 검색 (켜면 이 이름이 외부 서비스로 전송됨, 결과는 캐시). 위도/경도보다 우선.
+#                          # 후보 확인: hillview --search 원주
+# language = "ko"
+
+[weather]
+enabled = false            # true면 현재 날씨(구름/안개/비)를 반영. 위도/경도가 외부 서비스로 전송됨
+# override = "rain"        # clear | cloudy | fog | rain | snow | storm (실제 날씨 대신 고정)
+refresh_minutes = 15
 
 [scene]
 seed = 42
