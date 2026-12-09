@@ -13,6 +13,7 @@ pub struct Args {
     pub size: Option<(u32, u32)>,
     pub search: Option<String>,
     pub weather: Option<String>,
+    pub audio: Option<String>,
     pub help: bool,
 }
 
@@ -27,6 +28,7 @@ hillview --search NAME
   --seconds N      --desktop: stop after N seconds (default 20, 0 = until killed);
                    --screenshot: real seconds the clouds have drifted (default 0)
   --weather NAME   clear | cloudy | fog | rain | snow | storm: use this weather (no network)
+  --audio VALUE    demo | LOW,MID,HIGH (e.g. 0.9,0.5,0.2): fake audio levels instead of the system sound
   --search NAME    list matching places (Open-Meteo) and exit
   --at TIME        start at this local time, e.g. 2026-12-05T17:20:00 (config time zone)
   --layout FILE    virtual monitor layout (default: layouts/single.toml)
@@ -47,6 +49,7 @@ pub fn parse<I: IntoIterator<Item = String>>(it: I) -> Result<Args, String> {
             "--preview" => a.preview = true,
             "--desktop" => a.desktop = true,
             "--weather" => a.weather = Some(value(&mut it, &arg)?),
+            "--audio" => a.audio = Some(value(&mut it, &arg)?),
             "--search" => a.search = Some(value(&mut it, &arg)?),
             "--at" => a.at = Some(value(&mut it, &arg)?),
             "--seconds" => a.seconds = Some(value(&mut it, &arg)?.parse().map_err(|_| "bad --seconds")?),

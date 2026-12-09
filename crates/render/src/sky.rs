@@ -26,6 +26,8 @@ struct Globals {
     dims: [f32; 4],
     /// Front layer: kind (0 none, 1 rain, 2 snow), intensity, slant, lightning flash.
     fx: [f32; 4],
+    /// Audio: low, mid, high level and the reaction strength.
+    audio: [f32; 4],
 }
 
 #[repr(C)]
@@ -121,7 +123,7 @@ impl SkyPass {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -154,7 +156,7 @@ impl SkyPass {
             &gpu.queue,
             &wgpu::TextureDescriptor {
                 label: Some("no ground"),
-                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 2 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -164,9 +166,9 @@ impl SkyPass {
                 texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
-            &[0, 0, 0, 0],
+            &[0; 8],
         );
-        let empty = empty_tex.create_view(&Default::default());
+        let empty = empty_tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let (pipeline, cloud_pipeline) = build_pipelines(&gpu, &[&layout, &ground_layout], format, &shader.source())?;
         Ok(Self {
             gpu,
@@ -259,6 +261,7 @@ impl SkyPass {
             params: [frame.star_alpha, frame.night, frame.cloud_cover, frame.wind_offset],
             dims: [frame.width, cells, CLOUD_EDGE_SOFTNESS, 0.0],
             fx: [frame.fx.kind as f32, frame.fx.intensity, frame.fx.slant, frame.fx.flash],
+            audio: frame.audio,
         };
         let q = &self.gpu.queue;
         q.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -346,7 +349,7 @@ impl SkyPass {
         let shift_slot = 4 * 10 + 3; // dims.w: scroll since the last redraw, set per frame
         a.iter().zip(b).enumerate().any(|(i, (x, y))| match i {
             0..=2 => false,
-            _ if i == shift_slot || i == 4 * 4 + 3 || i >= 4 * 11 => false, // shift, and god rays (not in the cloud layer)
+            _ if i == shift_slot || i == 4 * 4 + 3 || i >= 4 * 11 => false, // (fx and audio are not in the cloud layer) // shift, and god rays (not in the cloud layer)
             _ if i == wind_slot => (x - y).abs() >= CLOUD_WIND_STEP,
             _ => (x - y).abs() > CLOUD_EPS,
         })

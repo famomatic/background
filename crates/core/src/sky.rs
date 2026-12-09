@@ -5,6 +5,7 @@
 //! and moon are projected into it, and the cloud field is sampled from it, so a
 //! cloud that leaves one monitor appears on the next.
 
+use crate::audio::AudioLevels;
 use crate::config::{Config, Scene};
 use crate::moon::moon_position;
 use crate::palette::{self, Rgb};
@@ -167,6 +168,9 @@ pub struct SkyFrame {
     pub sun_rays: f32,
     /// Falling stuff in front of the picture.
     pub fx: Fx,
+    /// Audio reaction: low, mid, high level (sensitivity applied) and the reaction strength for the
+    /// time of day (day_reaction by day, 1 at night). All zero when nothing plays.
+    pub audio: [f32; 4],
     pub light: GroundLight,
 }
 
@@ -307,12 +311,25 @@ impl SkyFrame {
             width: space.width,
             sun_rays,
             fx: Fx::default(),
+            audio: [0.0; 4],
             light,
         }
     }
 }
 
 impl SkyFrame {
+    /// Sets the audio reaction (PLAN §6.2). Quiet or disabled = no reaction at all.
+    pub fn apply_audio(&mut self, l: &AudioLevels, a: &crate::config::Audio) {
+        if !a.enabled || !l.active {
+            self.audio = [0.0; 4];
+            return;
+        }
+        let s = a.sensitivity.max(0.0) as f32;
+        let day = a.day_reaction.clamp(0.0, 1.0) as f32;
+        let react = day + (1.0 - day) * smoothstep(0.2, 0.9, self.light.night);
+        self.audio = [(l.low * s).min(1.5), (l.mid * s).min(1.5), (l.high * s).min(1.5), react];
+    }
+
     /// Bends the clear-sky frame to the weather (PLAN §18.4). Clear weather is the identity.
     pub fn apply_weather(&mut self, w: &WeatherState, real_seconds: f64, view_azimuth: f64) {
         // `CLEAR` is the baseline: its cover (0.30) must leave the frame unchanged.
@@ -560,5 +577,28 @@ mod tests {
         let mut calm = base.clone();
         calm.apply_weather(&WeatherState::preset("rain").unwrap(), 5.0, 180.0);
         assert_eq!(calm.fx.flash, 0.0, "plain rain has no lightning");
+    }
+
+    #[test]
+    fn audio_reaction_is_stronger_at_night_and_off_when_quiet() {
+        let cfg = Config::default();
+        let space = SkySpace::new(&[mon(0.0, 0.0)], &scene(), SkyGap::Ignore);
+        let day = SkyFrame::compute(&space, &cfg, utc("2026-12-10T03:00:00Z"), 0.0);
+        let night = SkyFrame::compute(&space, &cfg, utc("2026-12-10T14:00:00Z"), 0.0);
+        let loud = AudioLevels { low: 0.9, mid: 0.5, high: 0.2, active: true };
+        let (mut d, mut n) = (day.clone(), night.clone());
+        d.apply_audio(&loud, &cfg.audio);
+        n.apply_audio(&loud, &cfg.audio);
+        assert!((d.audio[3] - cfg.audio.day_reaction as f32).abs() < 1e-5, "{:?}", d.audio);
+        assert!(n.audio[3] > 0.99 && n.audio[0] == 0.9);
+        n.apply_audio(&AudioLevels { active: false, ..loud }, &cfg.audio);
+        assert_eq!(n.audio, [0.0; 4]);
+        let off = hillview_off();
+        n.apply_audio(&loud, &off);
+        assert_eq!(n.audio, [0.0; 4]);
+    }
+
+    fn hillview_off() -> crate::config::Audio {
+        crate::config::Audio { enabled: false, ..Default::default() }
     }
 }

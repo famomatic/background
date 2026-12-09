@@ -18,6 +18,10 @@ pub fn run(args: &Args, out: &Path) -> Result<(), String> {
     for n in wnotes {
         eprintln!("{n}");
     }
+    let audio = match &args.audio {
+        Some(_) => crate::audio::Source::new(&cfg, args.audio.as_deref())?,
+        None => crate::audio::Source::Off,
+    };
     let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
     let gpu = Gpu::new(None)?;
     eprintln!("GPU: {}", gpu.describe());
@@ -27,6 +31,7 @@ pub fn run(args: &Args, out: &Path) -> Result<(), String> {
     let drift = args.seconds.unwrap_or(0) as f64;
     let mut frame = SkyFrame::compute(&space, &cfg, time.now(), drift);
     frame.apply_weather(&weather.current(time.is_real_time()), drift, cfg.scene.view_azimuth);
+    frame.apply_audio(&audio.levels(drift), &cfg.audio);
     eprintln!("time {}  sun elevation {:.1} deg  sun {:?}  moon {:?} phase {:.2}", time.now_local(), frame.sun_elevation, frame.sun, frame.moon, frame.moon_phase);
     let off = Offscreen::new(&gpu, size);
     renderer.draw(&off.view, size, &rects, &space.monitors, 0, &cfg, &frame, drift as f32);

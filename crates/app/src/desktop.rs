@@ -31,6 +31,9 @@ struct App {
     cfg: Config,
     /// 0 none, 1 rain, 2 snow: falling things need a steadier frame rate.
     fx_kind: u8,
+    audio: crate::audio::Source,
+    /// The music is moving things: draw smoothly.
+    audio_busy: bool,
     weather: crate::live::WeatherSource,
     /// Smallest centimetres-per-rendered-pixel over the monitors: sets how often motion is visible.
     min_cm_per_px: f32,
@@ -48,12 +51,13 @@ pub fn run(args: Args) -> Result<(), String> {
     for n in &notes {
         eprintln!("config: {n}");
     }
+    let audio = crate::audio::Source::new(&cfg, args.audio.as_deref())?;
     let (weather, wnotes) = crate::live::setup(&mut cfg, args.weather.as_deref(), true);
     for n in &wnotes {
         eprintln!("{n}");
     }
     let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
-    let mut app = App { args, cfg, fx_kind: 0, weather, min_cm_per_px: f32::MAX, time, space: None, mons: Vec::new(), started: Instant::now(), next_frame: Instant::now() };
+    let mut app = App { args, cfg, fx_kind: 0, audio, audio_busy: false, weather, min_cm_per_px: f32::MAX, time, space: None, mons: Vec::new(), started: Instant::now(), next_frame: Instant::now() };
     let r = event_loop.run_app(&mut app).map_err(|e| e.to_string());
     app.mons.clear();
     embed::refresh_wallpaper();
@@ -138,6 +142,8 @@ impl App {
         let mut frame = SkyFrame::compute(space, &self.cfg, self.time.now(), real);
         frame.apply_weather(&self.weather.current(self.time.is_real_time()), real, self.cfg.scene.view_azimuth);
         self.fx_kind = frame.fx.kind;
+        frame.apply_audio(&self.audio.levels(real), &self.cfg.audio);
+        self.audio_busy = frame.audio[3] > 0.0 && frame.audio[..3].iter().any(|l| *l > 0.03);
         for (i, m) in self.mons.iter_mut().enumerate() {
             let (w, h) = (m.config.width, m.config.height);
             let tex = match m.surface.get_current_texture() {
@@ -199,7 +205,8 @@ impl ApplicationHandler for App {
                 1 => 1.0 / 24.0,
                 2 => 1.0 / 15.0,
                 _ => f64::MAX,
-            };
+            }
+            .min(if self.audio_busy { 1.0 / 20.0 } else { f64::MAX });
             let interval = Duration::from_secs_f64((1.0 / self.cfg.display.fps.max(1) as f64).max(by_motion.min(by_fx)));
             self.next_frame = (self.next_frame + interval).max(now);
         }

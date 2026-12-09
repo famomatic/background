@@ -15,7 +15,8 @@ Dynamic wallpaper: a cartoon city seen from a hill. See [PLAN.md](PLAN.md).
 | P2.5 place search + weather (Open-Meteo): cloud cover, overcast, fog; rain/snow particles come in P3.5 | done (opt-in, see below) |
 | P3 night: windows light up at dusk and thin out late, street and pier lamps, window bloom, god rays from a low sun | done (city glow dome, moonlit ground not yet) |
 | P3.5 rain (wind-slanted, 3 depth layers), snow, lightning, ground splashes, puddles, wet/snow that lingers after the weather | done |
-| P4 audio-reactive lights | next |
+| P4 audio-reactive lights: system sound (WASAPI loopback) -> bass pulses the bloom, mids flicker windows, highs sparkle; auto gain, calm when silent, stronger at night | done (see `--audio demo`) |
+| P5 Windows polish: tray, hotplug, fullscreen pause, settings UI | next |
 
 ## Try it
 
@@ -30,6 +31,8 @@ put `query = "원주시"` under `[location]` to use one (the name is sent to Ope
 `[weather] enabled = true` fetches the current weather for those coordinates every 15 minutes (cached,
 fair weather after 3 h without data, never with a scaled or fixed clock). `--weather rain` or
 `[weather] override = "fog"` forces a preset with no network.
+
+`--audio demo` (or `--audio 0.9,0.5,0.2`) fakes the music for testing; `[audio] enabled/sensitivity/day_reaction` tune the real thing.
 
 Try a time of day: add `--at 2026-12-05T17:20:00` (config time zone) to `--preview` or `--screenshot`;
 with `--screenshot`, `--seconds N` is how far the clouds have drifted.

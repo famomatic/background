@@ -29,6 +29,7 @@ struct App {
     args: Args,
     cfg: Config,
     weather: crate::live::WeatherSource,
+    audio: crate::audio::Source,
     notes: Vec<String>,
     cfg_path: Option<PathBuf>,
     cfg_seen: Option<SystemTime>,
@@ -47,12 +48,14 @@ pub fn run(args: Args) -> Result<(), String> {
     let (cfg, notes) = common::load_config(cfg_path.as_deref());
     let layout = common::load_layout(args.layout.as_deref())?;
     let mut cfg = cfg;
+    let audio = crate::audio::Source::new(&cfg, args.audio.as_deref())?;
     let (weather, wnotes) = crate::live::setup(&mut cfg, args.weather.as_deref(), true);
     let mut notes = notes;
     notes.extend(wnotes);
     let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
     let mut app = App {
         weather,
+        audio,
         cfg_seen: cfg_path.as_deref().and_then(common::mtime),
         layout_seen: args.layout.as_deref().and_then(common::mtime),
         args,
@@ -172,6 +175,7 @@ impl App {
         let real = self.started.elapsed().as_secs_f64();
         let mut frame = SkyFrame::compute(&space, &self.cfg, self.time.now(), real);
         frame.apply_weather(&self.weather.current(self.time.is_real_time()), real, self.cfg.scene.view_azimuth);
+        frame.apply_audio(&self.audio.levels(real), &self.cfg.audio);
         g.pass.draw(&view, (w, h), &rects, &space.monitors, 0, &self.cfg, &frame, real as f32);
         g.window.pre_present_notify();
         g.pass.queue().present(tex);

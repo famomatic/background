@@ -130,6 +130,31 @@ fn window_emit(p: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
     return window_color(em.y) * em.x * (0.45 + 0.55 * load_depth(p, dims));
 }
 
+// Haze amount of a surface: 0 clear .. 1 fully in the haze.
+fn fog_of(kind: u32, depth: f32) -> f32 {
+    var fog = clamp(pow(clamp(1.0 - depth, 0.0, 1.0), mix(1.35, 0.4, L.misc.z)) * (L.misc.y + 0.9 * L.misc.z), 0.0, 1.0);
+    if (kind == 5u) { fog = fog * mix(0.6, 1.0, L.misc.z); } // the sea stays readable out to the horizon
+    return fog;
+}
+
+// Light the window or lamp at `p` adds on top of the lit ground (premultiplied; alpha = id used
+// by the sky pass to flicker windows with the music). Lamps have a fixed id.
+fn emit_at(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
+    let m = load_mat(p, dims);
+    let kind = m >> 4u;
+    if (kind == 12u) {
+        let depth = load_depth(p, dims);
+        let on = smoothstep(0.02, 0.3, L.misc.w);
+        return vec4<f32>(LAMP_COLOR * (0.9 + 0.2 * depth) * 0.95 * on * (1.0 - 0.5 * fog_of(kind, depth)), 0.05);
+    }
+    if (kind != 3u) { return vec4<f32>(0.0); }
+    let em = textureLoad(g_emis, p, 0).rg;
+    if (em.x < 0.1 || em.y >= L.misc.w) { return vec4<f32>(0.0); }
+    let depth = load_depth(p, dims);
+    let c = window_color(em.y) * (0.9 + 0.2 * depth) * clamp(em.x, 0.0, 1.0) * 0.92 * (1.0 - 0.5 * fog_of(kind, depth));
+    return vec4<f32>(c, max(em.y, 0.02));
+}
+
 // Shades one pixel. Returns rgb and coverage (0 = sky).
 fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     let m = load_mat(p, dims);
@@ -181,8 +206,7 @@ fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
 
     // Atmospheric perspective: far things sink into the haze and lose saturation.
     // Fog also reaches the near ground: the falloff flattens as it thickens.
-    var fog = clamp(pow(clamp(1.0 - depth, 0.0, 1.0), mix(1.35, 0.4, L.misc.z)) * (L.misc.y + 0.9 * L.misc.z), 0.0, 1.0);
-    if (kind == 5u) { fog = fog * mix(0.6, 1.0, L.misc.z); } // the sea stays readable out to the horizon
+    let fog = fog_of(kind, depth);
     // Wet roads, ground and water throw back a bit of the sky.
     if (wet > 0.0 && (kind == 7u || kind == 2u || kind == 5u || kind == 4u || kind == 11u)) {
         col = mix(col, L.sky.rgb * (0.55 + 0.4 * depth), 0.22 * wet * (1.0 - 0.5 * snowy));
@@ -197,15 +221,6 @@ fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     let luma = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
     col = mix(col, vec3<f32>(luma), fog * 0.35);
     col = mix(col, L.haze.rgb, fog);
-    // Lamps come on with the windows.
-    if (kind == 12u) {
-        col = mix(col, LAMP_COLOR * (0.9 + 0.2 * depth), smoothstep(0.02, 0.3, L.misc.w) * 0.95);
-    }
-    // Lit windows shine through the haze.
-    if (kind == 3u && em.x > 0.1 && em.y < L.misc.w) {
-        col = mix(col, window_color(em.y) * (0.9 + 0.2 * depth), clamp(em.x, 0.0, 1.0) * 0.92 * (1.0 - 0.5 * fog));
-    }
-
     // Outline: a thin dark line where a nearer surface meets something farther or different.
     var edge = false;
     var sky_side = false;
@@ -235,8 +250,19 @@ fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 
+struct LitOut {
+    @location(0) lit: vec4<f32>,
+    @location(1) emis: vec4<f32>,
+};
+
 @fragment
-fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs(@builtin(position) frag: vec4<f32>) -> LitOut {
+    let p = vec2<i32>(frag.xy);
+    let dims = vec2<i32>(textureDimensions(g_mat));
+    return LitOut(lit_color(frag), emit_at(p, dims));
+}
+
+fn lit_color(frag: vec4<f32>) -> vec4<f32> {
     let dims = vec2<i32>(textureDimensions(g_mat));
     let p = vec2<i32>(frag.xy);
     // Pixels on a boundary are averaged over their 3x3 neighbourhood: cheap anti-aliasing for
