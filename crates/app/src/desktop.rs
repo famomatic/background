@@ -75,15 +75,18 @@ impl App {
             let gpu = match &gpu {
                 Some(g) => g.clone(),
                 None => {
-                    let g = Gpu::with_instance_preferring(instance.clone(), Some(&surface), embed::display_adapter())?;
+                    let g = Gpu::with_instance_preferring(instance.clone(), Some(&surface), if self.cfg.display.gpu == "low-power" { None } else { embed::display_adapter() })?;
                     eprintln!("GPU: {}", g.describe());
                     gpu = Some(g.clone());
                     g
                 }
             };
             let size = window.inner_size();
+            let rs = self.cfg.display.render_scale.clamp(0.25, 1.0);
+            let sw = ((size.width as f32 * rs).round() as u32).max(1);
+            let sh = ((size.height as f32 * rs).round() as u32).max(1);
             let mut config = surface
-                .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
+                .get_default_config(&gpu.adapter, sw, sh)
                 .ok_or("surface not supported")?;
             let caps = surface.get_capabilities(&gpu.adapter);
             if let Some(f) = caps.formats.iter().copied().find(|f| !f.has_srgb_suffix()) {

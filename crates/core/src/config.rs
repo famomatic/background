@@ -40,10 +40,14 @@ pub struct Display {
     pub sky_gap: String,
     pub fps: u32,
     pub battery_fps: u32,
+    /// "display" = GPU that drives the monitors; "low-power" = integrated GPU.
+    pub gpu: String,
+    /// Desktop render resolution relative to the monitor (0.25..=1); the compositor stretches it.
+    pub render_scale: f32,
 }
 impl Default for Display {
     fn default() -> Self {
-        Self { ground_mode: "duplicate".into(), sky_gap: "ignore".into(), fps: 30, battery_fps: 15 }
+        Self { ground_mode: "duplicate".into(), sky_gap: "ignore".into(), fps: 30, battery_fps: 15, gpu: "display".into(), render_scale: 1.0 }
     }
 }
 
