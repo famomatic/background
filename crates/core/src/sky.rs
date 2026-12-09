@@ -236,7 +236,7 @@ pub struct GroundLight {
 }
 
 /// Cloud drift in cm per second at `wind = 1`.
-pub const WIND_CM_PER_SEC: f64 = 0.10;
+pub const WIND_CM_PER_SEC: f64 = 0.20;
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
@@ -480,7 +480,7 @@ mod tests {
         let t = utc("2026-12-05T03:00:00Z");
         let a = SkyFrame::compute(&space, &cfg, t, 0.0).wind_offset;
         let b = SkyFrame::compute(&space, &cfg, t, 10.0).wind_offset;
-        assert!((b - a - 1.0).abs() < 1e-3, "0.10 cm/s");
+        assert!((b - a - 2.0).abs() < 1e-3, "0.20 cm/s");
         let c = SkyFrame::compute(&space, &cfg, t, 1.0e6).wind_offset;
         assert!((0.0..space.width).contains(&c));
         // virtual time does not move the clouds

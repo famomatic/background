@@ -126,8 +126,8 @@ fn cloud_color(pos: vec2<f32>, d: f32) -> vec3<f32> {
     let facing = d - 0.55 * d1 - 0.45 * d2;
     let h = pos.y * g.win.w / 60.0;
     // Fine grain so the lit faces read as billows, not flat paint.
-    let grain = vnoise(pos / g.dims.x * 260.0, 1000000) - 0.5;
-    var s = 0.5 + facing * 4.2 + grain * 0.10;
+    let grain = vnoise(pos / g.dims.x * 60.0, 1000000) - 0.5;
+    var s = 0.5 + facing * 4.2 + grain * 0.07;
     s = s - (1.0 - smoothstep(0.02, 0.3, h)) * 0.25;   // dark flat-ish undersides near the horizon
     s = clamp(s, 0.0, 1.0);
     let lit = g.cloud_lit.rgb;
