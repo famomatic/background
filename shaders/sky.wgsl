@@ -14,7 +14,7 @@ struct Globals {
     cloud_lit: vec4<f32>,
     cloud_shade: vec4<f32>,
     params: vec4<f32>,   // star alpha, night, cloud cover, wind offset (cm)
-    dims: vec4<f32>,     // sky width (cm), lattice cells across, edge softness, -
+    dims: vec4<f32>,     // sky width (cm), lattice cells across, edge softness, cloud layer scroll since its last redraw (cm)
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var lit: texture_2d<f32>;       // this monitor's lit ground (alpha 0 = sky)
@@ -194,17 +194,23 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
     col = mix(col, gl, clamp(gs * 0.55 * band, 0.0, 1.0));
 
     // Stars, then the bodies, all behind the clouds.
-    let st = stars(pos, px) * g.params.x;
-    col = col + vec3<f32>(0.85, 0.9, 1.0) * st;
-    col = moon_layer(pos, px, col);
-    let sun_r = 1.5;
-    let sd = dsun / sun_r;
-    let disc = (1.0 - smoothstep(1.0 - 2.0 * px / sun_r, 1.0 + 2.0 * px / sun_r, sd)) * g.sun.z;
-    col = col + g.sun_col.rgb * 0.35 * exp(-sd * 0.5) * g.sun.z;
-    col = mix(col, g.sun_col.rgb, disc);
+    // (uniform branches: skip the work of whatever is not up)
+    if (g.params.x > 0.001) {
+        col = col + vec3<f32>(0.85, 0.9, 1.0) * stars(pos, px) * g.params.x;
+    }
+    if (g.moon.z > 0.001) {
+        col = moon_layer(pos, px, col);
+    }
+    if (g.sun.z > 0.001) {
+        let sun_r = 1.5;
+        let sd = dsun / sun_r;
+        let disc = (1.0 - smoothstep(1.0 - 2.0 * px / sun_r, 1.0 + 2.0 * px / sun_r, sd)) * g.sun.z;
+        col = col + g.sun_col.rgb * 0.35 * exp(-sd * 0.5) * g.sun.z;
+        col = mix(col, g.sun_col.rgb, disc);
+    }
 
     // Clouds come from the low-resolution layer (premultiplied).
-    let cl = textureSampleLevel(clouds, lit_s, i.uv, 0.0);
+    let cl = textureSampleLevel(clouds, lit_s, i.uv + vec2<f32>(g.dims.w / i.sky.z, 0.0), 0.0);
     col = col * (1.0 - cl.a) + cl.rgb;
 
     // Ground: the baked and lit scene on monitors that hold the horizon; a flat fill elsewhere.

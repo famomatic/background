@@ -55,7 +55,7 @@ struct CloudTarget {
 /// Clouds are drawn at this fraction of the width and height.
 const CLOUD_SCALE: f32 = 0.5;
 /// How far the clouds may drift before the layer is redrawn (cm); other inputs use `CLOUD_EPS`.
-const CLOUD_WIND_STEP: f32 = 0.04;
+const CLOUD_WIND_STEP: f32 = 0.10;
 const CLOUD_EPS: f32 = 0.01;
 
 pub struct SkyPass {
@@ -267,6 +267,12 @@ impl SkyPass {
             self.cloud_key = Some(globals);
             self.cloud_force = false;
         }
+        // The layer is only redrawn every few pixels of drift; the rest is a sub-pixel scroll of it.
+        let mut globals = globals;
+        if let Some(k) = &self.cloud_key {
+            globals.dims[3] = globals.params[3] - k.params[3];
+            q.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        }
         let bind_groups: Vec<wgpu::BindGroup> = (0..n)
             .map(|i| {
                 let v = ground.get(i).copied().flatten().unwrap_or(&self.empty);
@@ -334,8 +340,10 @@ impl SkyPass {
         let (a, b) = (bytemuck::cast_slice::<_, f32>(std::slice::from_ref(g)), bytemuck::cast_slice::<_, f32>(std::slice::from_ref(k)));
         // `win` is the first vec4 (size, time, degrees per cm): only the last of those matters.
         let wind_slot = 4 * 9 + 3; // params.w
+        let shift_slot = 4 * 10 + 3; // dims.w: scroll since the last redraw, set per frame
         a.iter().zip(b).enumerate().any(|(i, (x, y))| match i {
             0..=2 => false,
+            _ if i == shift_slot => false,
             _ if i == wind_slot => (x - y).abs() >= CLOUD_WIND_STEP,
             _ => (x - y).abs() > CLOUD_EPS,
         })

@@ -1,6 +1,6 @@
 //! The scene itself. Painter's order, far to near:
 //! mountains, plain, water and harbour props, city rows, side hills, foreground hill + road,
-//! framing trees and pole.
+//! framing trees.
 
 use crate::mesh::{mat, slope_normal, Attr, Mesh};
 use crate::noise::{fbm, smoothstep};
@@ -355,23 +355,6 @@ impl Gen {
                 let base = 0.99 - rng.f() * 0.03;
                 self.tree(&mut rng, x, base, scale);
             }
-        }
-        // A utility pole with a sagging wire to the far side of the picture.
-        let px = a * 0.80;
-        let steel = Attr::flat(mat(kind::TRUNK, 1), [0.0, 0.0]);
-        self.mesh.quad([[px - 0.004, 0.50], [px + 0.004, 0.50], [px + 0.004, 0.99], [px - 0.004, 0.99]], [1.0; 4], steel);
-        self.mesh.quad([[px - 0.03, 0.525], [px + 0.03, 0.525], [px + 0.03, 0.535], [px - 0.03, 0.535]], [1.0; 4], steel);
-        let mut prev = (px, 0.53);
-        for i in 1..=24 {
-            let t = i as f32 / 24.0;
-            let x = px - t * 0.5 * a;
-            let y = 0.53 + 0.05 * (4.0 * t * (1.0 - t));
-            self.mesh.quad(
-                [[prev.0, prev.1 - 0.0012], [x, y - 0.0012], [x, y + 0.0012], [prev.0, prev.1 + 0.0012]],
-                [1.0; 4],
-                steel,
-            );
-            prev = (x, y);
         }
     }
 

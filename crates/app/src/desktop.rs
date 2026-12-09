@@ -110,7 +110,7 @@ impl App {
                 primary_scale = scale;
             }
             let cm_per_px = 2.54 / (96.0 * scale);
-            self.min_cm_per_px = self.min_cm_per_px.min(cm_per_px / rs);
+            self.min_cm_per_px = self.min_cm_per_px.min(cm_per_px);
             let pos_cm_per_px = 2.54 / (96.0 * primary_scale);
             cm.push((
                 [rect.left as f32 * pos_cm_per_px, rect.top as f32 * pos_cm_per_px],
@@ -182,7 +182,7 @@ impl ApplicationHandler for App {
                 m.window.request_redraw();
             }
             // Clouds are the fastest thing on screen: draw (and present, which is the costly part
-            // across GPUs) only when they have moved about one rendered pixel; stars twinkle at
+            // across GPUs) only when they have moved about one screen pixel; stars twinkle at
             // >= 8 fps, so never slower than that.
             let fastest = (self.cfg.scene.wind.abs() as f64 * hillview_core::sky::WIND_CM_PER_SEC).max(1e-6);
             let by_motion = (self.min_cm_per_px as f64 / fastest).min(0.125);
