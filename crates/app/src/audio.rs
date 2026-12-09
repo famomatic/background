@@ -268,8 +268,19 @@ fn open_stream(
         analyzer.push(&mono);
         out.set(analyzer.levels);
     };
+    let mut glitches = 0u32;
     let on_err = move |e: cpal::Error| {
-        eprintln!("audio: stream error: {e}");
+        let text = e.to_string();
+        // Over/underruns are momentary glitches (virtual devices throw them often): keep going,
+        // mention it once. Anything else means the stream is gone: reconnect.
+        if text.contains("underrun") || text.contains("overrun") {
+            glitches += 1;
+            if glitches == 1 {
+                eprintln!("audio: buffer glitch ({text}); ignoring further ones");
+            }
+            return;
+        }
+        eprintln!("audio: stream error: {text}");
         bad.store(true, Ordering::Relaxed);
     };
     let stream = match cfg.sample_format() {

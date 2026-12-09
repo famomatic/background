@@ -31,6 +31,9 @@ struct App {
     cfg: Config,
     /// 0 none, 1 rain, 2 snow: falling things need a steadier frame rate.
     fx_kind: u8,
+    /// Rendering on a GPU that does not drive the monitors: every presented frame is a cross-GPU
+    /// copy, so the extra frame rates for rain and music are kept lower.
+    cross_gpu: bool,
     audio: crate::audio::Source,
     /// The music is moving things: draw smoothly.
     audio_busy: bool,
@@ -57,7 +60,7 @@ pub fn run(args: Args) -> Result<(), String> {
         eprintln!("{n}");
     }
     let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
-    let mut app = App { args, cfg, fx_kind: 0, audio, audio_busy: false, weather, min_cm_per_px: f32::MAX, time, space: None, mons: Vec::new(), started: Instant::now(), next_frame: Instant::now() };
+    let mut app = App { args, cfg, fx_kind: 0, cross_gpu: false, audio, audio_busy: false, weather, min_cm_per_px: f32::MAX, time, space: None, mons: Vec::new(), started: Instant::now(), next_frame: Instant::now() };
     let r = event_loop.run_app(&mut app).map_err(|e| e.to_string());
     app.mons.clear();
     embed::refresh_wallpaper();
@@ -97,6 +100,7 @@ impl App {
             let size = window.inner_size();
             let info = gpu.adapter.get_info();
             let cross = embed::display_adapter().is_some_and(|d| d != (info.vendor, info.device));
+            self.cross_gpu = cross;
             // 0 = auto: presenting across GPUs is the expensive part, so render at half size then.
             let rs = match self.cfg.display.render_scale {
                 x if x <= 0.0 => if cross { 0.5 } else { 1.0 },
@@ -201,12 +205,13 @@ impl ApplicationHandler for App {
             // >= 8 fps, so never slower than that.
             let fastest = (self.cfg.scene.wind.abs() as f64 * hillview_core::sky::WIND_CM_PER_SEC).max(1e-6);
             let by_motion = (self.min_cm_per_px as f64 / fastest).min(0.125);
+            let (rain, snow, music) = if self.cross_gpu { (14.0, 10.0, 14.0) } else { (24.0, 15.0, 20.0) };
             let by_fx = match self.fx_kind {
-                1 => 1.0 / 24.0,
-                2 => 1.0 / 15.0,
+                1 => 1.0 / rain,
+                2 => 1.0 / snow,
                 _ => f64::MAX,
             }
-            .min(if self.audio_busy { 1.0 / 20.0 } else { f64::MAX });
+            .min(if self.audio_busy { 1.0 / music } else { f64::MAX });
             let interval = Duration::from_secs_f64((1.0 / self.cfg.display.fps.max(1) as f64).max(by_motion.min(by_fx)));
             self.next_frame = (self.next_frame + interval).max(now);
         }

@@ -12,8 +12,8 @@ use std::sync::Arc;
 const FRAME: usize = 2048;
 const HOP: usize = 1024;
 /// Envelope times (seconds).
-const ATTACK: f32 = 0.010;
-const RELEASE: f32 = 0.300;
+const ATTACK: f32 = 0.040;
+const RELEASE: f32 = 0.450;
 /// The gain follows the recent peak and forgets it over this long.
 const GAIN_MEMORY: f32 = 8.0;
 /// Below this band energy there is nothing to normalise (noise floor).
@@ -185,8 +185,9 @@ mod tests {
         let mut a = Analyzer::new(sr);
         run(&mut a, &tone(90.0, 0.3, 1.0, sr));
         assert!(a.levels.active && a.levels.low > 0.5);
+        let before = a.levels.low;
         run(&mut a, &vec![0.0; sr as usize / 2]);
-        assert!(a.levels.low < a.levels.low.max(0.5), "decaying");
+        assert!(a.levels.low < before * 0.8, "decaying: {before} -> {}", a.levels.low);
         run(&mut a, &vec![0.0; sr as usize * 3]);
         assert!(!a.levels.active);
         assert!(a.levels.low < 0.05 && a.levels.mid < 0.05 && a.levels.high < 0.05, "{:?}", a.levels);

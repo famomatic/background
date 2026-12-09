@@ -153,14 +153,19 @@ fn window_gain(id: f32) -> f32 {
     let react = g.audio.w;
     if (react < 0.001) { return 1.0; }
     let grp = fract(id * 7.13 + 0.37);
-    let n = hash2(vec2<i32>(i32(id * 4096.0), i32(floor(g.win.z * 9.0))));
+    // Every window drifts on its own slow wave (no hard on/off): the music only sets how far it swings.
+    let h1 = fract(id * 91.7 + 0.13);
+    let h2 = fract(id * 53.3 + 0.71);
+    let wave = sin(g.win.z * (0.9 + 1.8 * h1) + h2 * 6.2831853);
     if (grp < 0.55) {
-        return max(0.0, 1.0 + react * g.audio.y * select(-0.9, 0.6, n > 0.5));
+        return max(0.35, 1.0 + react * g.audio.y * (0.30 * wave - 0.12));
     }
     if (grp < 0.75) {
-        return 1.0 + react * g.audio.z * select(0.0, 1.4, n > 0.65);
+        // Highs: a soft glint that rises and falls over a fraction of a second.
+        let glint = pow(max(0.0, sin(g.win.z * (2.0 + 2.5 * h1) + h2 * 6.2831853)), 4.0);
+        return 1.0 + react * g.audio.z * 0.9 * glint;
     }
-    return 1.0 + react * g.audio.x * 0.35;
+    return 1.0 + react * g.audio.x * 0.30;
 }
 
 // ---- rain, snow -----------------------------------------------------------------------
@@ -227,7 +232,7 @@ fn stars(pos: vec2<f32>, px: f32) -> f32 {
     let a = 1.0 - smoothstep(r * 0.5, r + px, d);
     var tw = 0.72 + 0.28 * sin(g.win.z * (1.2 + 2.0 * h) + h * 60.0);
     // High notes make some stars flash.
-    tw = tw + g.audio.z * g.audio.w * 1.1 * step(0.55, fract(h * 91.7 + floor(g.win.z * 7.0) * 0.618));
+    tw = tw + g.audio.z * g.audio.w * 0.8 * step(0.55, fract(h * 91.7)) * (0.5 + 0.5 * sin(g.win.z * 3.0 + h * 40.0));
     return a * tw * smoothstep(0.8, 6.0, pos.y);
 }
 
@@ -330,7 +335,7 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
             }
         }
         // Window bloom (mip 1 of the lit texture).
-        col = col + textureSampleLevel(lit, lit_s, i.uv, 0, 1.0).rgb * (1.0 + 1.6 * g.audio.x * g.audio.w);
+        col = col + textureSampleLevel(lit, lit_s, i.uv, 0, 1.0).rgb * (1.0 + 0.9 * g.audio.x * g.audio.w);
     } else {
         let ground = mix(g.horizon.rgb * 0.32, g.zenith.rgb * 0.25, 0.4);
         col = mix(col, ground, 1.0 - smoothstep(-px, px, pos.y));
