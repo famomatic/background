@@ -78,6 +78,9 @@ pub struct SceneParams {
     pub edge_left: Edge,
     pub edge_right: Edge,
     pub district: District,
+    /// Where the city centre sits across the picture, 0..1 of its width (0.5 = middle). A panorama
+    /// puts it over the primary monitor.
+    pub anchor: f32,
 }
 
 impl Default for SceneParams {
@@ -89,6 +92,7 @@ impl Default for SceneParams {
             edge_left: Edge::Ridge,
             edge_right: Edge::Harbor,
             district: District::Downtown,
+            anchor: 0.5,
         }
     }
 }

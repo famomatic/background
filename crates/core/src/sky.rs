@@ -54,6 +54,10 @@ pub struct SkyMonitor {
     pub y_top: f32,
     pub w: f32,
     pub h: f32,
+    /// Total sky width (cm), the same for every monitor: a panorama's picture spans all of it.
+    pub space_width: f32,
+    /// Where the first (primary) monitor's centre is across the sky width, 0..1: the city's anchor.
+    pub anchor: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +110,8 @@ impl SkySpace {
         let sky_h_low = (horizon_y - low.0[1]).max(1.0) as f64; // horizon to the top of the lowest monitor
 
         let fov = scene.horizontal_fov.clamp(10.0, 360.0);
+        let first = &monitors[0];
+        let anchor = ((first.0[0] - min_x - removed_before(first.0[0]) + first.1[0] / 2.0) / width).clamp(0.0, 1.0);
         SkySpace {
             monitors: monitors
                 .iter()
@@ -114,6 +120,8 @@ impl SkySpace {
                     y_top: horizon_y - m.0[1],
                     w: m.1[0],
                     h: m.1[1],
+                    space_width: width,
+                    anchor,
                 })
                 .collect(),
             width,

@@ -117,7 +117,8 @@ fn default_edges(index: usize) -> (Edge, Edge) {
     if index % 2 == 0 { (Edge::Ridge, Edge::Harbor) } else { (Edge::Harbor, Edge::Ridge) }
 }
 
-fn scene_params(cfg: &Config, index: usize, m: &SkyMonitor) -> Option<SceneParams> {
+/// The scene of one monitor and the slice of it that monitor shows (x fractions).
+fn scene_params(cfg: &Config, index: usize, m: &SkyMonitor) -> Option<(SceneParams, [f32; 2])> {
     // The horizon is on this monitor only if its bottom edge is at or below it.
     if m.h <= 0.0 || m.y_top >= m.h {
         return None;
@@ -130,14 +131,32 @@ fn scene_params(cfg: &Config, index: usize, m: &SkyMonitor) -> Option<SceneParam
     } else {
         District::Downtown
     };
-    Some(SceneParams {
+    let panorama = cfg.display.ground_mode.eq_ignore_ascii_case("panorama");
+    if panorama {
+        // One wide scene across all monitors (the sky width, which already leaves out the gaps or
+        // keeps them as hidden bezels), the city anchored over the primary monitor; this monitor
+        // shows its own slice of it.
+        let w = m.space_width.max(1.0);
+        let params = SceneParams {
+            seed: cfg.scene.seed,
+            aspect: w / m.h,
+            horizon: (m.y_top / m.h).clamp(0.12, 0.95),
+            edge_left: edge(cfg.monitors.first().and_then(|m| m.edge_left.as_ref()), Edge::Ridge),
+            edge_right: edge(cfg.monitors.last().and_then(|m| m.edge_right.as_ref()), Edge::Harbor),
+            district: District::Downtown,
+            anchor: m.anchor,
+        };
+        return Some((params, [m.x0 / w, (m.x0 + m.w) / w]));
+    }
+    Some((SceneParams {
         seed: cfg.scene.seed,
         aspect: m.w / m.h,
         horizon: (m.y_top / m.h).clamp(0.12, 0.95),
         edge_left: edge(mc.and_then(|m| m.edge_left.as_ref()), dl),
         edge_right: edge(mc.and_then(|m| m.edge_right.as_ref()), dr),
         district,
-    })
+        anchor: 0.5,
+    }, [0.0, 1.0]))
 }
 
 impl GroundCache {
@@ -147,9 +166,9 @@ impl GroundCache {
         let mut out = Vec::with_capacity(mons.len());
         for (i, m) in mons.iter().enumerate() {
             let size = sizes.get(i).copied().unwrap_or((1, 1));
-            let Some(params) = scene_params(cfg, first_index + i, m) else {
+            let Some((params, slice)) = scene_params(cfg, first_index + i, m) else {
                 self.slots[i] = None;
-                out.push(GroundDesc { size, rev: 0, scene: None });
+                out.push(GroundDesc { size, rev: 0, scene: None, slice: [0.0, 1.0] });
                 continue;
             };
             let fresh = self.slots[i].as_ref().is_some_and(|s| s.params == params);
@@ -159,7 +178,7 @@ impl GroundCache {
             }
             let s = self.slots[i].as_mut().unwrap();
             s.size = size;
-            out.push(GroundDesc { size, rev: s.rev, scene: Some(s.scene.clone()) });
+            out.push(GroundDesc { size, rev: s.rev, scene: Some(s.scene.clone()), slice });
         }
         out
     }

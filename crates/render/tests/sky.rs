@@ -200,7 +200,7 @@ fn render_ground(r: &mut Rig, params: SceneParams, sun_dir: [f32; 3], size: (u32
     // A new revision each time: the ground is only re-baked when `rev` changes.
     static REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let rev = REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    r.ground.sync(&[GroundDesc { size, rev, scene: Some(scene) }]);
+    r.ground.sync(&[GroundDesc { size, rev, scene: Some(scene), slice: [0.0, 1.0] }]);
     r.ground.light(0, &frame.light);
     let off = Offscreen::new(&r.gpu, size);
     let rects = [RectF { x: 0.0, y: 0.0, w: size.0 as f32, h: size.1 as f32 }];

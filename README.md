@@ -16,6 +16,7 @@ Dynamic wallpaper: a cartoon city seen from a hill. See [PLAN.md](PLAN.md).
 | P3 night: windows light up at dusk and thin out late, street and pier lamps, window bloom, god rays from a low sun | done (city glow dome, moonlit ground not yet) |
 | P3.5 rain (wind-slanted, 3 depth layers), snow, lightning, ground splashes, puddles, wet/snow that lingers after the weather | done |
 | P4 audio-reactive lights: system sound (WASAPI loopback) -> bass pulses the bloom, mids flicker windows, highs sparkle; auto gain, calm when silent, stronger at night | done (see `--audio demo`) |
+| P6 panorama: `ground_mode = "panorama"` makes one wide scene across all monitors (sky width, bezel gaps hidden), city anchored over the primary monitor, outskirts fade to open country | done (art polish and a full performance pass still open) |
 | P5 Windows polish: tray icon (pause, open/reload config, start with Windows, quit), monitor hotplug / DPI change / Explorer restart rebuild, no drawing under full-screen windows, battery frame rate, config hot reload | done: native settings window (tray > 설정 열기…, or `hillview --settings`) with place search, weather, audio, display; lost-GPU recovery |
 
 ## Try it

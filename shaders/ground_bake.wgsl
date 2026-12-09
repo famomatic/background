@@ -4,6 +4,11 @@
 //   2 normal    Rg8Unorm   (x, up) * 0.5 + 0.5; the viewer-facing part is implied
 //   3 emissive  Rg8Unorm   r = window mask, g = per-window id (blink group, lighting order)
 
+// x: left edge of this monitor's slice of the scene (0..1), y: 1 / slice width. A panorama bakes one
+// wide scene on every monitor, each showing its own part.
+struct Slice { v: vec4<f32> };
+@group(0) @binding(0) var<uniform> S: Slice;
+
 struct VsIn {
     @location(0) pos: vec2<f32>,
     @location(1) local: vec2<f32>,
@@ -25,7 +30,7 @@ struct VsOut {
 @vertex
 fn vs(v: VsIn) -> VsOut {
     var o: VsOut;
-    o.pos = vec4<f32>(v.pos.x * 2.0 - 1.0, 1.0 - v.pos.y * 2.0, 0.0, 1.0);
+    o.pos = vec4<f32>((v.pos.x - S.v.x) * S.v.y * 2.0 - 1.0, 1.0 - v.pos.y * 2.0, 0.0, 1.0);
     o.local = v.local;
     o.normal = v.normal;
     o.depth = v.depth;

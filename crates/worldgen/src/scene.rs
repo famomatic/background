@@ -37,17 +37,24 @@ struct Gen {
     sigma: f32,
     height_scale: f32,
     house_bias: f32,
+    /// Width of one "screen" of scenery: edge zones, trees and the city's spread use this, not the
+    /// whole picture, so a panorama gets a city of the same size and not a stretched one.
+    ae: f32,
+    /// x of the city anchor.
+    anchor_x: f32,
 }
 
 impl Gen {
     fn new(p: SceneParams) -> Gen {
         let a = p.aspect.max(0.3);
+        let ae = a.min(1.9);
+        let anchor_x = p.anchor.clamp(0.05, 0.95) * a;
         let (centre, sigma, height_scale, house_bias) = match p.district {
             District::Downtown => (0.5, 0.30, 1.0, 0.0),
             District::Harbor => (0.58, 0.24, 0.65, 0.15),
             District::Residential => (0.40, 0.45, 0.32, 0.55),
         };
-        let shore = 0.15 * a;
+        let shore = 0.15 * ae;
         Gen {
             p,
             mesh: Mesh::new(a),
@@ -57,10 +64,12 @@ impl Gen {
             buildings: 0,
             city_x0: if p.edge_left == Edge::Harbor { shore } else { -0.05 * a },
             city_x1: if p.edge_right == Edge::Harbor { a - shore } else { 1.05 * a },
-            centre: centre * a,
-            sigma: sigma * a,
+            centre: anchor_x + (centre - 0.5) * ae,
+            sigma: sigma * ae,
             height_scale,
             house_bias,
+            ae,
+            anchor_x,
         }
     }
 
@@ -71,9 +80,9 @@ impl Gen {
 
     /// 0..1: how close x is to a ridge edge (1 at the edge).
     fn ridge_weight(&self, x: f32) -> f32 {
-        let a = self.aspect;
-        let left = if self.p.edge_left == Edge::Ridge { smoothstep(0.34 * a, 0.0, x) } else { 0.0 };
-        let right = if self.p.edge_right == Edge::Ridge { smoothstep(0.66 * a, a, x) } else { 0.0 };
+        let (a, ae) = (self.aspect, self.ae);
+        let left = if self.p.edge_left == Edge::Ridge { smoothstep(0.34 * ae, 0.0, x) } else { 0.0 };
+        let right = if self.p.edge_right == Edge::Ridge { smoothstep(a - 0.34 * ae, a, x) } else { 0.0 };
         left.max(right)
     }
 
@@ -109,7 +118,7 @@ impl Gen {
 
     fn water(&mut self) {
         let (a, hy) = (self.aspect, self.hy);
-        let shore = 0.15 * a;
+        let shore = 0.15 * self.ae;
         let mut rng = self.rng(7);
         for (side, edge) in [(-1.0f32, self.p.edge_left), (1.0, self.p.edge_right)] {
             if edge != Edge::Harbor {
@@ -212,7 +221,7 @@ impl Gen {
         let mut lamp_rng = self.rng(12);
         // Landmark towers: a few tall, narrow, near the centre, in the middle rows.
         let towers: Vec<(f32, usize)> = (0..3)
-            .map(|i| (self.centre + (rng.f() - 0.5) * 0.22 * a + (i as f32 - 1.0) * 0.05 * a, 4 + rng.int(4) as usize))
+            .map(|i| (self.centre + (rng.f() - 0.5) * 0.22 * self.ae + (i as f32 - 1.0) * 0.05 * self.ae, 4 + rng.int(4) as usize))
             .collect();
         for row in 0..ROWS {
             let t = row as f32 / (ROWS - 1) as f32;
@@ -230,8 +239,10 @@ impl Gen {
                     continue;
                 }
                 let dens = self.density(xc);
-                let edge_fade = smoothstep(self.city_x0, self.city_x0 + 0.10 * a, xc).min(smoothstep(self.city_x1, self.city_x1 - 0.10 * a, xc));
-                let present = rng.f() < 0.35 + 0.65 * (0.3 + 0.7 * dens) * (0.5 + 0.5 * edge_fade);
+                let edge_fade = smoothstep(self.city_x0, self.city_x0 + 0.10 * self.ae, xc).min(smoothstep(self.city_x1, self.city_x1 - 0.10 * self.ae, xc));
+                // Beyond about a screen and a half from the centre it is open country (a panorama).
+                let country = 1.0 - smoothstep(0.7 * self.ae, 1.3 * self.ae, (xc - self.centre).abs());
+                let present = rng.f() < (0.35 + 0.65 * (0.3 + 0.7 * dens) * (0.5 + 0.5 * edge_fade)) * country.max(0.0);
                 if present {
                     let house = rng.f() < (0.12 + self.house_bias) * (1.2 - dens);
                     if house {
@@ -261,7 +272,7 @@ impl Gen {
         let top = y - h;
         self.tallest_top = self.tallest_top.min(top);
         // The side that faces the middle of the picture is the one we see.
-        let side = if xc < self.aspect * 0.5 { 1.0f32 } else { -1.0 };
+        let side = if xc < self.anchor_x { 1.0f32 } else { -1.0 };
         let (dx, dy) = (side * w * 0.30, w * 0.12);
         let xe = xc + side * w * 0.5;
         let (xl, xr) = (xc - w * 0.5, xc + w * 0.5);
@@ -344,7 +355,7 @@ impl Gen {
         let n = 120;
         for i in 0..=n {
             let x = -0.05 * a + 1.10 * a * i as f32 / n as f32;
-            let edge = smoothstep(0.30 * a, 0.0, x).max(smoothstep(0.70 * a, a, x));
+            let edge = smoothstep(0.30 * self.ae, 0.0, x).max(smoothstep(a - 0.30 * self.ae, a, x));
             let y = 0.835 + 0.04 * (fbm(x * 1.6, seed, 3) - 0.5) * 2.0 - 0.075 * edge;
             pts.push((x, y));
         }
@@ -356,7 +367,7 @@ impl Gen {
             let t = i as f32 / 14.0; // 0 = bottom, 1 = far
             let y = 1.0 - t * 0.14;
             let sway = (t * 5.0).sin() * 0.045 * (1.0 - t * 0.4);
-            let x = self.aspect * 0.58 + sway - t * 0.05;
+            let x = self.anchor_x + 0.08 * self.ae + sway - t * 0.05;
             let half = 0.085 * (1.0 - t * 0.82);
             if let Some((py, px, ph)) = prev {
                 self.mesh.quad([[px - ph, py], [px + ph, py], [x + half, y], [x - half, y]], [0.96; 4], road);
@@ -372,7 +383,7 @@ impl Gen {
         for side in [-1.0f32, 1.0] {
             let count = 3 + rng.int(2);
             for i in 0..count {
-                let off = (0.012 + 0.052 * i as f32 + rng.f() * 0.02) * a * 1.4;
+                let off = (0.012 + 0.052 * i as f32 + rng.f() * 0.02) * self.ae * 1.4;
                 let x = if side < 0.0 { off } else { a - off };
                 let k = 1.0 - i as f32 / count as f32;
                 let scale = 0.7 + 0.8 * k + rng.range(-0.1, 0.1);
@@ -416,6 +427,16 @@ mod tests {
         k.sort();
         k.dedup();
         k
+    }
+
+    #[test]
+    fn a_panorama_keeps_the_city_a_normal_size_around_its_anchor() {
+        let wide = scene(SceneParams { aspect: 5.0, anchor: 0.2, ..SceneParams::default() });
+        let xs: Vec<f32> = wide.vertices.iter().filter(|v| v.material >> 4 == kind::WALL).map(|v| v.pos[0] * 5.0).collect();
+        let (lo, hi) = xs.iter().fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
+        // Anchored at x = 1.0 (a fifth of 5.0): buildings reach about 1.3 screens either way, then open country.
+        assert!(hi < 1.0 + 1.3 * 1.9 + 0.3, "city runs on to {hi}");
+        assert!(lo >= -0.3 && (lo + hi) / 2.0 < 5.0 * 0.45, "city between {lo} and {hi}");
     }
 
     #[test]

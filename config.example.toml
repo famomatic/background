@@ -18,7 +18,7 @@ horizon = 0.30            # 땅 있는 모니터에서 지평선 높이 (아래�
 wind = 1.0                # 구름 속도 배율, 음수면 반대 방향
 
 [display]
-ground_mode = "duplicate" # duplicate | split | panorama
+ground_mode = "duplicate" # duplicate | split | panorama (붙어 있는 모니터들을 하나의 넓은 풍경으로)
 sky_gap = "ignore"        # ignore | physical
 fps = 30
 battery_fps = 15
