@@ -5,7 +5,7 @@
 
 struct Globals {
     win: vec4<f32>,      // window w, h, time (s), degrees of elevation per cm
-    sun: vec4<f32>,      // x, y (cm), visible, -
+    sun: vec4<f32>,      // x, y (cm), visible, window bloom strength
     moon: vec4<f32>,     // x, y (cm), visible, phase 0..1
     zenith: vec4<f32>,
     horizon: vec4<f32>,  // rgb, god-ray strength
@@ -342,7 +342,7 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
             }
         }
         // Window bloom (mip 1 of the lit texture).
-        col = col + textureSampleLevel(lit, lit_s, i.uv, 0, 1.0).rgb * (1.0 + 1.4 * g.audio.x * g.audio.w);
+        col = col + textureSampleLevel(lit, lit_s, i.uv, 0, 1.0).rgb * g.sun.w * (1.0 + 1.4 * g.audio.x * g.audio.w);
     } else {
         let ground = mix(g.horizon.rgb * 0.32, g.zenith.rgb * 0.25, 0.4);
         col = mix(col, ground, 1.0 - smoothstep(-px, px, pos.y));

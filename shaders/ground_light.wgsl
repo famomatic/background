@@ -313,6 +313,6 @@ fn fs_glow(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             far = far + window_emit(c + o * 4, dims) * w2;
         }
     }
-    let g = near / wn * 0.9 + far / wf * 0.8;
+    let g = near / wn * 0.6 + far / wf * 0.3;
     return vec4<f32>(min(g, vec3<f32>(0.85)), 1.0);
 }

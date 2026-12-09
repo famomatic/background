@@ -250,7 +250,7 @@ impl SkyPass {
         let cells = (frame.width / CLOUD_CELL_CM).round().max(3.0);
         let globals = Globals {
             win: [size.0 as f32, size.1 as f32, time, frame.deg_per_cm_v],
-            sun: [frame.sun.x, frame.sun.y, frame.sun.visible, 0.0],
+            sun: [frame.sun.x, frame.sun.y, frame.sun.visible, frame.bloom],
             moon: [frame.moon.x, frame.moon.y, frame.moon.visible, frame.moon_phase],
             zenith: rgb4(frame.zenith, 0.0),
             horizon: rgb4(frame.horizon, frame.sun_rays),

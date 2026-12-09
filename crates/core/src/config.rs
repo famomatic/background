@@ -64,10 +64,12 @@ pub struct Display {
     pub gpu: String,
     /// Desktop render resolution relative to the monitor (0.25..=1), 0 = auto (half when rendering on a GPU that does not drive the monitors); the compositor stretches it.
     pub render_scale: f32,
+    /// Strength of the glow around lit windows (0 = off, 1 = default, up to 2).
+    pub bloom: f32,
 }
 impl Default for Display {
     fn default() -> Self {
-        Self { ground_mode: "duplicate".into(), sky_gap: "ignore".into(), fps: 30, battery_fps: 15, gpu: "display".into(), render_scale: 0.0 }
+        Self { ground_mode: "duplicate".into(), sky_gap: "ignore".into(), fps: 30, battery_fps: 15, gpu: "display".into(), render_scale: 0.0, bloom: 1.0 }
     }
 }
 

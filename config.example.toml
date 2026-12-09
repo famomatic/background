@@ -23,6 +23,7 @@ sky_gap = "ignore"        # ignore | physical
 fps = 30
 battery_fps = 15
 gpu = "display"          # display = 모니터를 구동하는 GPU | low-power = 내장 GPU
+bloom = 1.0               # 창문 불빛 번짐 세기 (0=끔, 2=강하게)
 render_scale = 0           # 0=자동(다른 GPU로 출력할 때 0.5), 0.25~1.0, 낮추면 부하 감소(합성기가 늘려서 표시)
 
 [audio]

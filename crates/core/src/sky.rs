@@ -166,6 +166,8 @@ pub struct SkyFrame {
     pub width: f32,
     /// Crepuscular rays from the sun, 0..1 (strongest with a low sun).
     pub sun_rays: f32,
+    /// Window glow strength (`display.bloom`).
+    pub bloom: f32,
     /// Falling stuff in front of the picture.
     pub fx: Fx,
     /// Audio reaction: low, mid, high level (sensitivity applied) and the reaction strength for the
@@ -310,6 +312,7 @@ impl SkyFrame {
             deg_per_cm_v: space.deg_per_cm_v as f32,
             width: space.width,
             sun_rays,
+            bloom: cfg.display.bloom.clamp(0.0, 2.0),
             fx: Fx::default(),
             audio: [0.0; 4],
             light,
