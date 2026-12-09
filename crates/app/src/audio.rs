@@ -40,7 +40,7 @@ impl Source {
                 let [l, m, h] = p[..] else { return Err("--audio takes `demo` or `LOW,MID,HIGH` (0..1 each)".into()) };
                 Ok(Source::Fixed(AudioLevels { low: l, mid: m, high: h, active: true }))
             }
-            None if cfg.audio.enabled => Ok(start().map_or(Source::Off, Source::Live)),
+            None if cfg.audio.enabled => Ok(start(&cfg.audio.device).map_or(Source::Off, Source::Live)),
             None => Ok(Source::Off),
         }
     }
@@ -56,18 +56,73 @@ impl Source {
 }
 
 /// Starts the capture thread. `None` when the platform has no loopback capture.
-pub fn start() -> Option<Shared> {
+pub fn start(device: &str) -> Option<Shared> {
     #[cfg(windows)]
     {
         let shared = Shared::default();
         let s = shared.clone();
-        std::thread::Builder::new().name("audio".into()).spawn(move || capture_loop(s)).ok()?;
+        let wanted = device.trim().to_string();
+        std::thread::Builder::new().name("audio".into()).spawn(move || capture_loop(s, wanted)).ok()?;
         Some(shared)
     }
     #[cfg(not(windows))]
     {
+        let _ = device;
         None
     }
+}
+
+/// The output devices whose sound can be followed: (name, id, is the default).
+#[cfg(windows)]
+pub fn list_devices() -> Vec<(String, String, bool)> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let host = cpal::default_host();
+    let default = host.default_output_device().and_then(|d| d.id().ok()).map(|i| i.to_string());
+    host.output_devices()
+        .map(|it| {
+            it.filter_map(|d| {
+                let id = d.id().ok()?.to_string();
+                let name = d.description().map(|x| x.name().to_string()).unwrap_or_else(|_| id.clone());
+                let is_default = default.as_deref() == Some(id.as_str());
+                Some((name, id, is_default))
+            })
+            .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+pub fn list_devices() -> Vec<(String, String, bool)> {
+    Vec::new()
+}
+
+/// `--list-audio`.
+pub fn print_devices() {
+    let list = list_devices();
+    if list.is_empty() {
+        println!("no output devices found (audio capture is Windows only for now)");
+    }
+    for (name, _id, default) in list {
+        println!("{}{name}", if default { "* " } else { "  " });
+    }
+    println!("\n* = default. Put part of a name in config.toml:  [audio] device = \"Speakers\"");
+}
+
+/// `--audio-test`: shows the three levels as bars for a while, so the capture can be checked
+/// without the wallpaper.
+pub fn meter(cfg: &hillview_core::config::Config, seconds: u32) -> Result<(), String> {
+    let shared = start(&cfg.audio.device).ok_or("audio capture is not available here")?;
+    let bar = |v: f32| {
+        let n = (v.clamp(0.0, 1.0) * 24.0).round() as usize;
+        format!("{}{}", "#".repeat(n), ".".repeat(24 - n))
+    };
+    let t0 = std::time::Instant::now();
+    while t0.elapsed().as_secs() < seconds as u64 {
+        let l = shared.get();
+        println!("{}  low {}  mid {}  high {}", if l.active { "playing" } else { "silent " }, bar(l.low), bar(l.mid), bar(l.high));
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Ok(())
 }
 
 /// Test signal for `--audio-demo`: a slow beat on the bass, wandering mids, sparkling highs.
@@ -80,78 +135,70 @@ pub fn demo(t: f64) -> AudioLevels {
 }
 
 #[cfg(windows)]
-fn capture_loop(shared: Shared) {
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use hillview_core::audio::Analyzer;
+fn capture_loop(shared: Shared, wanted: String) {
+    use cpal::traits::DeviceTrait;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     let device_id = |d: &cpal::Device| d.id().map(|i| i.to_string()).unwrap_or_default();
     let mut warned = false;
+    let mut warned_missing = false;
     loop {
         let host = cpal::default_host();
-        let Some(device) = host.default_output_device() else {
+        let Some(device) = pick_device(&host, &wanted, &mut warned_missing) else {
             shared.set(AudioLevels::default());
             std::thread::sleep(Duration::from_secs(5));
             continue;
         };
         let id = device_id(&device);
         let failed = Arc::new(AtomicBool::new(false));
+        // Some devices (virtual surround, 7.1) refuse their own default format in loopback: try the
+        // default, then every other supported format, until one opens.
         let stream = (|| -> Result<cpal::Stream, String> {
-            let cfg = device.default_output_config().map_err(|e| e.to_string())?;
-            let (rate, channels) = (cfg.sample_rate(), cfg.channels().max(1) as usize);
-            let mut analyzer = Analyzer::new(rate);
-            let out = shared.clone();
-            let bad = failed.clone();
-            let mut mono: Vec<f32> = Vec::new();
-            let mut feed = move |frames: &mut dyn Iterator<Item = f32>| {
-                mono.clear();
-                let mut acc = 0.0;
-                let mut n = 0;
-                for s in frames {
-                    acc += s;
-                    n += 1;
-                    if n == channels {
-                        mono.push(acc / channels as f32);
-                        (acc, n) = (0.0, 0);
+            let mut configs: Vec<cpal::SupportedStreamConfig> = Vec::new();
+            if let Ok(c) = device.default_output_config() {
+                configs.push(c);
+            }
+            if let Ok(all) = device.supported_output_configs() {
+                for r in all {
+                    configs.push(r.with_max_sample_rate());
+                }
+            }
+            let mut errors: Vec<String> = Vec::new();
+            for cfg in configs {
+                let what = format!("{}ch {}Hz {:?}", cfg.channels(), cfg.sample_rate(), cfg.sample_format());
+                match open_stream(&device, cfg, &shared, &failed) {
+                    Ok(s) => return Ok(s),
+                    Err(e) => {
+                        let e = format!("{what}: {e}");
+                        if !errors.contains(&e) {
+                            errors.push(e);
+                        }
                     }
                 }
-                analyzer.push(&mono);
-                out.set(analyzer.levels);
-            };
-            let on_err = move |e: cpal::Error| {
-                eprintln!("audio: stream error: {e}");
-                bad.store(true, Ordering::Relaxed);
-            };
-            let stream = match cfg.sample_format() {
-                cpal::SampleFormat::F32 => device
-                    .build_input_stream::<f32, _, _>(cfg.config(), move |d, _| feed(&mut d.iter().copied()), on_err, None),
-                cpal::SampleFormat::I16 => device.build_input_stream::<i16, _, _>(
-                    cfg.config(),
-                    move |d, _| feed(&mut d.iter().map(|s| *s as f32 / 32768.0)),
-                    on_err,
-                    None,
-                ),
-                cpal::SampleFormat::I32 => device.build_input_stream::<i32, _, _>(
-                    cfg.config(),
-                    move |d, _| feed(&mut d.iter().map(|s| *s as f32 / 2147483648.0)),
-                    on_err,
-                    None,
-                ),
-                other => return Err(format!("unsupported sample format {other:?}")),
             }
-            .map_err(|e| e.to_string())?;
-            stream.play().map_err(|e| e.to_string())?;
-            Ok(stream)
+            Err(match errors.first() {
+                None => "no usable format".to_string(),
+                Some(first) => {
+                    let mut m = first.clone();
+                    if first.contains("-2004287478") {
+                        m.push_str(" - the device is in use by something else (exclusive mode?)");
+                    }
+                    if errors.len() > 1 {
+                        m.push_str(&format!(" (+{} other formats failed too)", errors.len() - 1));
+                    }
+                    m
+                }
+            })
         })();
         match stream {
             Ok(stream) => {
-                eprintln!("audio: listening to the default output device ({id})");
+                eprintln!("audio: listening to {}", device.description().map(|d| d.name().to_string()).unwrap_or(id.clone()));
                 warned = false;
                 // Stay until the stream breaks or the default device changes.
                 loop {
                     std::thread::sleep(Duration::from_secs(2));
-                    let same = cpal::default_host().default_output_device().is_some_and(|d| device_id(&d) == id);
+                    let same = pick_device(&cpal::default_host(), &wanted, &mut true).is_some_and(|d| device_id(&d) == id);
                     if failed.load(Ordering::Relaxed) || !same {
                         break;
                     }
@@ -168,4 +215,82 @@ fn capture_loop(shared: Shared) {
             }
         }
     }
+}
+
+/// The device to follow: the one whose name contains `wanted` (case-insensitive), or the default
+/// output device when `wanted` is empty or nothing matches (said once through `warned`).
+#[cfg(windows)]
+fn pick_device(host: &cpal::Host, wanted: &str, warned: &mut bool) -> Option<cpal::Device> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    if !wanted.is_empty() {
+        let w = wanted.to_lowercase();
+        let found = host.output_devices().ok()?.find(|d| {
+            d.description().is_ok_and(|x| x.name().to_lowercase().contains(&w)) || d.id().is_ok_and(|i| i.to_string().to_lowercase().contains(&w))
+        });
+        if found.is_some() {
+            return found;
+        }
+        if !*warned {
+            eprintln!("audio: no output device matches `{wanted}` (see --list-audio); using the default one");
+            *warned = true;
+        }
+    }
+    host.default_output_device()
+}
+
+#[cfg(windows)]
+fn open_stream(
+    device: &cpal::Device,
+    cfg: cpal::SupportedStreamConfig,
+    shared: &Shared,
+    failed: &Arc<std::sync::atomic::AtomicBool>,
+) -> Result<cpal::Stream, String> {
+    use cpal::traits::{DeviceTrait, StreamTrait};
+    use hillview_core::audio::Analyzer;
+    use std::sync::atomic::Ordering;
+    let (rate, channels) = (cfg.sample_rate(), cfg.channels().max(1) as usize);
+    let mut analyzer = Analyzer::new(rate);
+    let out = shared.clone();
+    let bad = failed.clone();
+    let mut mono: Vec<f32> = Vec::new();
+    let mut feed = move |frames: &mut dyn Iterator<Item = f32>| {
+        mono.clear();
+        let mut acc = 0.0;
+        let mut n = 0;
+        for s in frames {
+            acc += s;
+            n += 1;
+            if n == channels {
+                mono.push(acc / channels as f32);
+                (acc, n) = (0.0, 0);
+            }
+        }
+        analyzer.push(&mono);
+        out.set(analyzer.levels);
+    };
+    let on_err = move |e: cpal::Error| {
+        eprintln!("audio: stream error: {e}");
+        bad.store(true, Ordering::Relaxed);
+    };
+    let stream = match cfg.sample_format() {
+        cpal::SampleFormat::F32 => {
+            device.build_input_stream::<f32, _, _>(cfg.config(), move |d, _| feed(&mut d.iter().copied()), on_err, None)
+        }
+        cpal::SampleFormat::I16 => {
+            device.build_input_stream::<i16, _, _>(cfg.config(), move |d, _| feed(&mut d.iter().map(|s| *s as f32 / 32768.0)), on_err, None)
+        }
+        cpal::SampleFormat::I32 => device.build_input_stream::<i32, _, _>(
+            cfg.config(),
+            move |d, _| feed(&mut d.iter().map(|s| *s as f32 / 2147483648.0)),
+            on_err,
+            None,
+        ),
+        cpal::SampleFormat::F64 => {
+            device.build_input_stream::<f64, _, _>(cfg.config(), move |d, _| feed(&mut d.iter().map(|s| *s as f32)), on_err, None)
+        }
+        other => return Err(format!("unsupported sample format {other:?}")),
+    }
+    .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok(stream)
 }

@@ -14,6 +14,8 @@ pub struct Args {
     pub search: Option<String>,
     pub weather: Option<String>,
     pub audio: Option<String>,
+    pub list_audio: bool,
+    pub audio_test: bool,
     pub help: bool,
 }
 
@@ -22,6 +24,7 @@ hillview --preview [--layout FILE] [--config FILE] [--shader-dir DIR]
          [--screenshot OUT.png [--size WxH]]
 hillview --desktop [--seconds N]
 hillview --search NAME
+hillview --list-audio | --audio-test [--seconds N]
 
   --preview        run in an ordinary window
   --desktop        Windows only: one wgpu window per monitor behind the desktop icons (P0 spike)
@@ -29,6 +32,8 @@ hillview --search NAME
                    --screenshot: real seconds the clouds have drifted (default 0)
   --weather NAME   clear | cloudy | fog | rain | snow | storm: use this weather (no network)
   --audio VALUE    demo | LOW,MID,HIGH (e.g. 0.9,0.5,0.2): fake audio levels instead of the system sound
+  --list-audio     list the output devices whose sound can be followed ([audio] device = \"name\")
+  --audio-test     show the audio levels as bars for --seconds N (default 10)
   --search NAME    list matching places (Open-Meteo) and exit
   --at TIME        start at this local time, e.g. 2026-12-05T17:20:00 (config time zone)
   --layout FILE    virtual monitor layout (default: layouts/single.toml)
@@ -50,6 +55,8 @@ pub fn parse<I: IntoIterator<Item = String>>(it: I) -> Result<Args, String> {
             "--desktop" => a.desktop = true,
             "--weather" => a.weather = Some(value(&mut it, &arg)?),
             "--audio" => a.audio = Some(value(&mut it, &arg)?),
+            "--list-audio" => a.list_audio = true,
+            "--audio-test" => a.audio_test = true,
             "--search" => a.search = Some(value(&mut it, &arg)?),
             "--at" => a.at = Some(value(&mut it, &arg)?),
             "--seconds" => a.seconds = Some(value(&mut it, &arg)?.parse().map_err(|_| "bad --seconds")?),

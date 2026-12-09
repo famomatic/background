@@ -77,10 +77,13 @@ pub struct Audio {
     pub enabled: bool,
     pub sensitivity: f64,
     pub day_reaction: f64,
+    /// Output device whose sound to follow: part of its name (see `--list-audio`). Empty = the
+    /// default output device.
+    pub device: String,
 }
 impl Default for Audio {
     fn default() -> Self {
-        Self { enabled: true, sensitivity: 1.0, day_reaction: 0.3 }
+        Self { enabled: true, sensitivity: 1.0, day_reaction: 0.3, device: String::new() }
     }
 }
 

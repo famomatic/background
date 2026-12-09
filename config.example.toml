@@ -28,6 +28,7 @@ render_scale = 0           # 0=자동(다른 GPU로 출력할 때 0.5), 0.25~1.0
 [audio]
 enabled = true
 sensitivity = 1.0
+# device = "Speakers"     # 따라갈 출력 장치 이름 일부 (목록: hillview --list-audio). 비우면 기본 출력 장치
 day_reaction = 0.3        # 낮 시간 반응 세기 배율
 
 [[monitor]]

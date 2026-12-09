@@ -19,7 +19,14 @@ fn main() {
         print!("{}", cli::USAGE);
         return;
     }
-    let result = if let Some(q) = args.search.clone() {
+    let result = if args.list_audio {
+        audio::print_devices();
+        Ok(())
+    } else if args.audio_test {
+        let cfg_path = args.config.clone().or_else(common::default_config_path);
+        let (cfg, _) = common::load_config(cfg_path.as_deref());
+        audio::meter(&cfg, args.seconds.unwrap_or(10))
+    } else if let Some(q) = args.search.clone() {
         search(&q, args.config.as_deref())
     } else if let Some(out) = args.screenshot.clone() {
         shot::run(&args, &out)

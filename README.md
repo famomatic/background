@@ -32,6 +32,8 @@ put `query = "원주시"` under `[location]` to use one (the name is sent to Ope
 fair weather after 3 h without data, never with a scaled or fixed clock). `--weather rain` or
 `[weather] override = "fog"` forces a preset with no network.
 
+`hillview --list-audio` shows the output devices; `[audio] device = "name part"` picks which one to follow (empty = default output).
+`hillview --audio-test` prints the live low/mid/high bars so you can check the capture without the wallpaper.
 `--audio demo` (or `--audio 0.9,0.5,0.2`) fakes the music for testing; `[audio] enabled/sensitivity/day_reaction` tune the real thing.
 
 Try a time of day: add `--at 2026-12-05T17:20:00` (config time zone) to `--preview` or `--screenshot`;
