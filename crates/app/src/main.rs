@@ -6,6 +6,7 @@ mod live;
 mod desktop;
 mod preview;
 mod settings;
+mod settings_ui;
 mod shot;
 
 fn main() {
@@ -21,7 +22,7 @@ fn main() {
         return;
     }
     let result = if args.settings {
-        open_settings(args.config.as_deref())
+        settings_ui::run(args.config.clone())
     } else if args.list_audio {
         audio::print_devices();
         Ok(())
@@ -65,19 +66,4 @@ fn search(query: &str, config: Option<&std::path::Path>) -> Result<(), String> {
         println!("{}  ({:.3}, {:.3})  {}", p.label(), p.latitude, p.longitude, p.timezone);
     }
     Ok(())
-}
-
-/// `--settings`: serves the settings page and opens it in the browser (the wallpaper's tray
-/// menu does the same); stops with Ctrl+C.
-fn open_settings(config: Option<&std::path::Path>) -> Result<(), String> {
-    let path = config.map(|p| p.to_path_buf()).or_else(common::default_config_path).ok_or("no config location")?;
-    let server = settings::start(path).ok_or("cannot start the settings server")?;
-    println!("settings page: {}\n(Ctrl+C to stop)", server.url);
-    #[cfg(windows)]
-    if std::env::var_os("HV_NO_BROWSER").is_none() {
-        hillview_platform::win::system::open_path(&server.url);
-    }
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(3600));
-    }
 }

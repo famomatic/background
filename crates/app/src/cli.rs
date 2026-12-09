@@ -34,7 +34,7 @@ hillview --list-audio | --audio-test [--seconds N]
                    --screenshot: real seconds the clouds have drifted (default 0)
   --weather NAME   clear | cloudy | fog | rain | snow | storm: use this weather (no network)
   --audio VALUE    demo | LOW,MID,HIGH (e.g. 0.9,0.5,0.2): fake audio levels instead of the system sound
-  --settings       open the settings page in the browser (place search, weather, audio, display)
+  --settings       open the settings window (place search, weather, audio, display)
   --list-audio     list the output devices whose sound can be followed ([audio] device = \"name\")
   --audio-test     show the audio levels as bars for --seconds N (default 10)
   --search NAME    list matching places (Open-Meteo) and exit

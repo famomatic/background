@@ -39,8 +39,8 @@ struct App {
     /// 0 none, 1 rain, 2 snow: falling things need a steadier frame rate.
     fx_kind: u8,
     tray: Option<tray::Tray>,
-    /// The settings page server, started the first time the tray asks for it.
-    settings_url: Option<String>,
+    /// The settings window (its own process), if one is open.
+    settings_proc: Option<std::process::Child>,
     /// Paused from the tray.
     paused: bool,
     /// Per monitor: a window covers it completely (nothing to draw).
@@ -84,7 +84,7 @@ pub fn run(args: Args) -> Result<(), String> {
     let cfg_seen = cfg_path.as_deref().and_then(common::mtime);
     let mut app = App {
         tray: None,
-        settings_url: None,
+        settings_proc: None,
         paused: false,
         covered: Vec::new(),
         on_battery: false,
@@ -182,14 +182,18 @@ impl App {
         for c in cmds {
             match c {
                 tray::TrayCmd::Settings => {
-                    if self.settings_url.is_none() {
-                        if let Some(p) = self.cfg_path.clone() {
-                            self.settings_url = crate::settings::start(p).map(|s| s.url);
+                    // One window at a time: a finished process can be replaced.
+                    let open = self.settings_proc.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+                    if !open {
+                        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "hillview.exe".into()));
+                        cmd.arg("--settings");
+                        if let Some(p) = &self.args.config {
+                            cmd.arg("--config").arg(p);
                         }
-                    }
-                    match &self.settings_url {
-                        Some(u) => system::open_path(u),
-                        None => eprintln!("settings: cannot start the settings page"),
+                        match cmd.spawn() {
+                            Ok(c) => self.settings_proc = Some(c),
+                            Err(e) => eprintln!("settings: cannot start the settings window: {e}"),
+                        }
                     }
                 }
                 tray::TrayCmd::TogglePause => self.paused = !self.paused,

@@ -17,8 +17,8 @@ winit = "0.30"
 png = "0.17"
 ureq = "3"
 serde_json = "1"
-tiny_http = "0.12"
 toml_edit = "0.22"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "system_fonts", "wgpu", "clipboard"] }
 
 [target.'cfg(windows)'.dependencies]
 hillview-platform = { path = "../platform" }
