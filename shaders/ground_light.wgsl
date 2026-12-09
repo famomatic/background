@@ -9,6 +9,7 @@ struct Light {
     haze: vec4<f32>,     // horizon haze
     sky: vec4<f32>,      // colour of the sky seen in glass
     misc: vec4<f32>,     // x: outline strength, y: haze strength, z: fog density, w: fraction of windows lit
+    wx: vec4<f32>,       // x: wet surfaces 0..1, y: snow cover 0..1
 };
 
 @group(0) @binding(0) var g_mat: texture_2d<u32>;
@@ -126,12 +127,32 @@ fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
         base = mix(base * 0.62, L.sky.rgb * 0.85, 0.55);
     }
 
+    // Weather on the surfaces: snow settles on roofs, ground and treetops, rain darkens them.
+    let up = clamp(ne.y, 0.0, 1.0);
+    var snowy = 0.0;
+    switch kind {
+        case 4u: { snowy = 0.95; }                                   // roofs
+        case 2u, 11u: { snowy = 0.8 + 0.2 * up; }                  // plain, hills
+        case 1u: { snowy = smoothstep(0.1, 0.7, up) * 0.8; }         // mountains: slopes facing up
+        case 6u: { snowy = 0.6; }                                    // foliage
+        case 7u: { snowy = 0.7; }                                   // road
+        case 10u: { snowy = 0.35; }
+        default: { }
+    }
+    snowy = snowy * L.wx.y;
+    base = mix(base, vec3<f32>(0.93, 0.95, 1.0), snowy);
+    let wet = L.wx.x;
+    if (kind != 5u) {
+        base = base * (1.0 - 0.28 * wet);
+    }
+
     // Wrapped lambert, then a toon ramp with soft steps.
     let d = dot(n, normalize(L.dir.xyz)) * 0.5 + 0.5;
     let t1 = smoothstep(0.36, 0.42, d);
     let t2 = smoothstep(0.62, 0.68, d);
     let lit = 0.55 * t1 + 0.45 * t2;
     var col = base * mix(L.ambient.rgb, L.key.rgb, lit);
+    col = mix(col, col * 1.3 + vec3<f32>(0.05), snowy); // snow is bright even under a grey sky
 
     // Water takes the sky's colour near the horizon and is darker nearby.
     if (kind == 5u) {
@@ -142,6 +163,10 @@ fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     // Fog also reaches the near ground: the falloff flattens as it thickens.
     var fog = clamp(pow(clamp(1.0 - depth, 0.0, 1.0), mix(1.35, 0.4, L.misc.z)) * (L.misc.y + 0.9 * L.misc.z), 0.0, 1.0);
     if (kind == 5u) { fog = fog * mix(0.6, 1.0, L.misc.z); } // the sea stays readable out to the horizon
+    // Wet roads, ground and water throw back a bit of the sky.
+    if (wet > 0.0 && (kind == 7u || kind == 2u || kind == 5u || kind == 4u || kind == 11u)) {
+        col = mix(col, L.sky.rgb * (0.55 + 0.4 * depth), 0.22 * wet * (1.0 - 0.5 * snowy));
+    }
     let luma = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
     col = mix(col, vec3<f32>(luma), fog * 0.35);
     col = mix(col, L.haze.rgb, fog);

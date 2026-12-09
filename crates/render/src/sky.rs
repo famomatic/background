@@ -24,6 +24,8 @@ struct Globals {
     cloud_shade: [f32; 4],
     params: [f32; 4],
     dims: [f32; 4],
+    /// Front layer: kind (0 none, 1 rain, 2 snow), intensity, slant, lightning flash.
+    fx: [f32; 4],
 }
 
 #[repr(C)]
@@ -256,6 +258,7 @@ impl SkyPass {
             cloud_shade: rgb4(frame.cloud_shade, 0.0),
             params: [frame.star_alpha, frame.night, frame.cloud_cover, frame.wind_offset],
             dims: [frame.width, cells, CLOUD_EDGE_SOFTNESS, 0.0],
+            fx: [frame.fx.kind as f32, frame.fx.intensity, frame.fx.slant, frame.fx.flash],
         };
         let q = &self.gpu.queue;
         q.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -343,7 +346,7 @@ impl SkyPass {
         let shift_slot = 4 * 10 + 3; // dims.w: scroll since the last redraw, set per frame
         a.iter().zip(b).enumerate().any(|(i, (x, y))| match i {
             0..=2 => false,
-            _ if i == shift_slot || i == 4 * 4 + 3 => false, // shift, and god rays (not in the cloud layer)
+            _ if i == shift_slot || i == 4 * 4 + 3 || i >= 4 * 11 => false, // shift, and god rays (not in the cloud layer)
             _ if i == wind_slot => (x - y).abs() >= CLOUD_WIND_STEP,
             _ => (x - y).abs() > CLOUD_EPS,
         })

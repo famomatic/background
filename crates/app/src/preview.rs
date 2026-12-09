@@ -171,7 +171,7 @@ impl App {
         let space = common::sky_space(&self.cfg, &common::layout_monitors(&self.layout));
         let real = self.started.elapsed().as_secs_f64();
         let mut frame = SkyFrame::compute(&space, &self.cfg, self.time.now(), real);
-        frame.apply_weather(&self.weather.current(self.time.is_real_time()));
+        frame.apply_weather(&self.weather.current(self.time.is_real_time()), real, self.cfg.scene.view_azimuth);
         g.pass.draw(&view, (w, h), &rects, &space.monitors, 0, &self.cfg, &frame, real as f32);
         g.window.pre_present_notify();
         g.pass.queue().present(tex);

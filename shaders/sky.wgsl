@@ -15,6 +15,7 @@ struct Globals {
     cloud_shade: vec4<f32>,
     params: vec4<f32>,   // star alpha, night, cloud cover, wind offset (cm)
     dims: vec4<f32>,     // sky width (cm), lattice cells across, edge softness, cloud layer scroll since its last redraw (cm)
+    fx: vec4<f32>,       // front layer: kind (1 rain, 2 snow), intensity, slant, lightning flash
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var lit: texture_2d<f32>;       // this monitor's lit ground (alpha 0 = sky)
@@ -142,6 +143,56 @@ fn cloud_color(pos: vec2<f32>, d: f32) -> vec3<f32> {
     return c;
 }
 
+// ---- rain, snow -----------------------------------------------------------------------
+
+// Rain: three layers of slanted streaks falling at different speeds (far = short and slow).
+fn rain(pos: vec2<f32>, px: f32) -> f32 {
+    var acc = 0.0;
+    for (var k = 0; k < 3; k = k + 1) {
+        let kf = f32(k);
+        let cw = 2.6 - 0.7 * kf;                          // column width (cm)
+        let period = 11.0 - 2.0 * kf;                     // vertical repeat (cm)
+        let len = 6.0 - 1.5 * kf;                         // streak length (cm)
+        let speed = 45.0 + 28.0 * kf;                     // cm/s
+        var q = vec2<f32>(pos.x - pos.y * g.fx.z, pos.y + g.win.z * speed);
+        q.x = q.x + kf * 17.3;
+        let col = floor(q.x / cw);
+        let h = hash2(vec2<i32>(i32(col), 91 + k));
+        if (h > 0.22 + 0.6 * g.fx.y) { continue; }
+        let h2 = hash2(vec2<i32>(i32(col), 7 + k * 13));
+        let xc = (0.15 + 0.7 * h2) * cw;
+        let dx = abs((q.x - col * cw) - xc);
+        let y = fract((q.y + h * period * 7.0) / period) * period;
+        let along = 1.0 - y / len;
+        let w = max(px * 0.9, 0.035);
+        let a = (1.0 - smoothstep(0.0, w, dx)) * clamp(along, 0.0, 1.0);
+        acc = acc + a * (0.55 - 0.12 * kf);
+    }
+    return acc;
+}
+
+// Snow: three layers of drifting flakes, near = big and fast.
+fn snow(pos: vec2<f32>, px: f32) -> f32 {
+    var acc = 0.0;
+    for (var k = 0; k < 3; k = k + 1) {
+        let kf = f32(k);
+        let cell = 4.2 - 1.2 * kf;
+        let speed = 6.0 + 4.0 * kf;
+        let sway = sin(g.win.z * (0.6 + 0.3 * kf) + pos.y * 0.15 + kf * 2.0) * (0.8 + 0.4 * kf);
+        let q = vec2<f32>(pos.x + sway + g.win.z * g.fx.z * 8.0 + kf * 31.0, pos.y + g.win.z * speed + kf * 17.0) / cell;
+        let c = floor(q);
+        let h = hash2(vec2<i32>(i32(c.x), i32(c.y) + 211 * (k + 1)));
+        if (h > 0.12 + 0.5 * g.fx.y) { continue; }
+        let jx = hash2(vec2<i32>(i32(c.x), i32(c.y) + 777 + k));
+        let jy = hash2(vec2<i32>(i32(c.x) + 5, i32(c.y) + 313 + k));
+        let centre = vec2<f32>(0.2 + 0.6 * jx, 0.2 + 0.6 * jy);
+        let d = distance(fract(q), centre) * cell;
+        let r = 0.11 - 0.025 * kf;
+        acc = acc + (1.0 - smoothstep(r * 0.4, r + px, d)) * (0.95 - 0.15 * kf);
+    }
+    return acc;
+}
+
 // ---- sky ----------------------------------------------------------------------------
 
 fn stars(pos: vec2<f32>, px: f32) -> f32 {
@@ -244,6 +295,19 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
     } else {
         let ground = mix(g.horizon.rgb * 0.32, g.zenith.rgb * 0.25, 0.4);
         col = mix(col, ground, 1.0 - smoothstep(-px, px, pos.y));
+    }
+
+    // Lightning lights the whole picture; falling rain and snow go in front of it.
+    if (g.fx.w > 0.001) {
+        col = col + vec3<f32>(0.62, 0.68, 0.95) * g.fx.w * (0.18 + 0.45 * cl.a);
+    }
+    if (g.fx.x > 0.5) {
+        let day = 1.0 - 0.6 * g.params.y;
+        if (g.fx.x < 1.5) {
+            col = col + vec3<f32>(0.74, 0.8, 0.92) * rain(pos, px) * 0.42 * day;
+        } else {
+            col = mix(col, vec3<f32>(0.95, 0.97, 1.0), clamp(snow(pos, px), 0.0, 1.0) * (0.55 + 0.35 * day));
+        }
     }
 
     // Break up banding.

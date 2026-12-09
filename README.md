@@ -14,7 +14,8 @@ Dynamic wallpaper: a cartoon city seen from a hill. See [PLAN.md](PLAN.md).
 | P2 ground: worldgen, G-buffer bake, toon lighting, harbour/ridge edges, duplicate/split | done (no windows lit yet: P3) |
 | P2.5 place search + weather (Open-Meteo): cloud cover, overcast, fog; rain/snow particles come in P3.5 | done (opt-in, see below) |
 | P3 night: windows light up at dusk and thin out late, window bloom, god rays from a low sun | done (city glow dome and street lights not yet) |
-| P3.5 rain, snow, lightning particles | next |
+| P3.5 rain (wind-slanted, 3 depth layers), snow, lightning flashes, wet/snowy ground | done (no splashes or puddle reflections yet) |
+| P4 audio-reactive lights | next |
 
 ## Try it
 

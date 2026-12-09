@@ -29,6 +29,8 @@ struct Mon {
 struct App {
     args: Args,
     cfg: Config,
+    /// 0 none, 1 rain, 2 snow: falling things need a steadier frame rate.
+    fx_kind: u8,
     weather: crate::live::WeatherSource,
     /// Smallest centimetres-per-rendered-pixel over the monitors: sets how often motion is visible.
     min_cm_per_px: f32,
@@ -51,7 +53,7 @@ pub fn run(args: Args) -> Result<(), String> {
         eprintln!("{n}");
     }
     let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
-    let mut app = App { args, cfg, weather, min_cm_per_px: f32::MAX, time, space: None, mons: Vec::new(), started: Instant::now(), next_frame: Instant::now() };
+    let mut app = App { args, cfg, fx_kind: 0, weather, min_cm_per_px: f32::MAX, time, space: None, mons: Vec::new(), started: Instant::now(), next_frame: Instant::now() };
     let r = event_loop.run_app(&mut app).map_err(|e| e.to_string());
     app.mons.clear();
     embed::refresh_wallpaper();
@@ -134,7 +136,8 @@ impl App {
         let real = self.started.elapsed().as_secs_f64();
         let t = real as f32;
         let mut frame = SkyFrame::compute(space, &self.cfg, self.time.now(), real);
-        frame.apply_weather(&self.weather.current(self.time.is_real_time()));
+        frame.apply_weather(&self.weather.current(self.time.is_real_time()), real, self.cfg.scene.view_azimuth);
+        self.fx_kind = frame.fx.kind;
         for (i, m) in self.mons.iter_mut().enumerate() {
             let (w, h) = (m.config.width, m.config.height);
             let tex = match m.surface.get_current_texture() {
@@ -192,7 +195,12 @@ impl ApplicationHandler for App {
             // >= 8 fps, so never slower than that.
             let fastest = (self.cfg.scene.wind.abs() as f64 * hillview_core::sky::WIND_CM_PER_SEC).max(1e-6);
             let by_motion = (self.min_cm_per_px as f64 / fastest).min(0.125);
-            let interval = Duration::from_secs_f64((1.0 / self.cfg.display.fps.max(1) as f64).max(by_motion));
+            let by_fx = match self.fx_kind {
+                1 => 1.0 / 24.0,
+                2 => 1.0 / 15.0,
+                _ => f64::MAX,
+            };
+            let interval = Duration::from_secs_f64((1.0 / self.cfg.display.fps.max(1) as f64).max(by_motion.min(by_fx)));
             self.next_frame = (self.next_frame + interval).max(now);
         }
         el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));

@@ -165,7 +165,49 @@ pub struct SkyFrame {
     pub width: f32,
     /// Crepuscular rays from the sun, 0..1 (strongest with a low sun).
     pub sun_rays: f32,
+    /// Falling stuff in front of the picture.
+    pub fx: Fx,
     pub light: GroundLight,
+}
+
+/// Precipitation and lightning for the front-most layer (PLAN P3.5).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Fx {
+    /// 0 none, 1 rain, 2 snow.
+    pub kind: u8,
+    pub intensity: f32,
+    /// Horizontal lean of the fall per unit of height (wind), negative = leans left.
+    pub slant: f32,
+    /// Lightning flash 0..1 right now.
+    pub flash: f32,
+}
+
+/// Lightning at real time `t` seconds: a deterministic storm, a strike every few seconds on
+/// average, each a double flicker. 0 = dark, 1 = flash.
+pub fn lightning(t: f64) -> f32 {
+    const SLOT: f64 = 7.0;
+    let hash = |n: i64, k: u64| {
+        let mut x = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ k.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 31;
+        x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^= x >> 29;
+        (x >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut f = 0.0f32;
+    // A strike late in the previous slot can still be fading.
+    for slot in [(t / SLOT).floor() as i64 - 1, (t / SLOT).floor() as i64] {
+        if hash(slot, 1) > 0.65 {
+            continue; // quiet slot
+        }
+        let start = slot as f64 * SLOT + hash(slot, 2) * (SLOT - 1.0);
+        let dt = t - start;
+        if !(0.0..1.2).contains(&dt) {
+            continue;
+        }
+        let pulse = |d: f64, w: f64| if d < 0.0 { 0.0 } else { (-d / w).exp() as f32 };
+        f = f.max(pulse(dt, 0.12)).max(0.7 * pulse(dt - 0.22, 0.16)).max(hash(slot, 3) as f32 * 0.0);
+    }
+    f
 }
 
 /// What the ground lighting pass needs (PLAN §4.2).
@@ -188,6 +230,9 @@ pub struct GroundLight {
     /// Fraction of the windows that are lit, 0..1 (PLAN P3): each window has a fixed random rank
     /// and is on when its rank is below this.
     pub windows: f32,
+    /// Wet surfaces 0..1 (rain) and snow cover 0..1.
+    pub wet: f32,
+    pub snow: f32,
 }
 
 /// Cloud drift in cm per second at `wind = 1`.
@@ -239,6 +284,8 @@ impl SkyFrame {
             sky: Rgb::new((zenith.r + horizon.r) / 2.0, (zenith.g + horizon.g) / 2.0, (zenith.b + horizon.b) / 2.0),
             fog: 0.0,
             windows,
+            wet: 0.0,
+            snow: 0.0,
         };
         SkyFrame {
             sun: Body { x: sx, y: sy, visible: sun_vis },
@@ -259,6 +306,7 @@ impl SkyFrame {
             deg_per_cm_v: space.deg_per_cm_v as f32,
             width: space.width,
             sun_rays,
+            fx: Fx::default(),
             light,
         }
     }
@@ -266,7 +314,7 @@ impl SkyFrame {
 
 impl SkyFrame {
     /// Bends the clear-sky frame to the weather (PLAN §18.4). Clear weather is the identity.
-    pub fn apply_weather(&mut self, w: &WeatherState) {
+    pub fn apply_weather(&mut self, w: &WeatherState, real_seconds: f64, view_azimuth: f64) {
         // `CLEAR` is the baseline: its cover (0.30) must leave the frame unchanged.
         let o = w.overcast();
         let fog = w.fog.clamp(0.0, 1.0);
@@ -294,6 +342,20 @@ impl SkyFrame {
         l.haze = self.horizon;
         l.sky = Rgb::new((self.zenith.r + self.horizon.r) / 2.0, (self.zenith.g + self.horizon.g) / 2.0, (self.zenith.b + self.horizon.b) / 2.0);
         l.fog = fog;
+        l.wet = if w.precip == Precip::Rain { 0.35 + 0.65 * w.intensity } else { 0.0 };
+        l.snow = if w.precip == Precip::Snow { 0.45 + 0.55 * w.intensity } else { 0.0 };
+        let rel = (w.wind_dir as f64 - view_azimuth).to_radians();
+        self.fx = Fx {
+            kind: match w.precip {
+                Precip::None => 0,
+                Precip::Rain => 1,
+                Precip::Snow => 2,
+            },
+            intensity: w.intensity,
+            // Wind from the viewer's left pushes the fall to the right.
+            slant: if w.precip == Precip::None { 0.0 } else { 1.0 } * (-rel.sin() as f32) * (w.wind_kmh / 50.0).clamp(0.0, 0.6) * if w.precip == Precip::Snow { 1.5 } else { 1.0 },
+            flash: if w.thunder { lightning(real_seconds) } else { 0.0 },
+        };
         l.windows = l.windows.max(0.3 * o);
         self.sun_rays *= (1.0 - 0.7 * o) * (1.0 - fog);
     }
@@ -440,15 +502,15 @@ mod tests {
         let t = utc("2026-12-05T03:00:00Z");
         let base = SkyFrame::compute(&space, &cfg, t, 0.0);
         let mut f = base.clone();
-        f.apply_weather(&WeatherState::CLEAR);
+        f.apply_weather(&WeatherState::CLEAR, 0.0, 180.0);
         assert_eq!(f, base);
         let mut storm = base.clone();
-        storm.apply_weather(&WeatherState::preset("storm").unwrap());
+        storm.apply_weather(&WeatherState::preset("storm").unwrap(), 0.0, 180.0);
         assert!(storm.light.key.luminance() < base.light.key.luminance() * 0.6, "light dims");
         assert!(storm.sun.visible < base.sun.visible * 0.3, "sun hidden by cloud");
         assert!(storm.cloud_cover > 0.95);
         let mut fog = base.clone();
-        fog.apply_weather(&WeatherState::preset("fog").unwrap());
+        fog.apply_weather(&WeatherState::preset("fog").unwrap(), 0.0, 180.0);
         assert!(fog.light.fog > 0.8 && base.light.fog == 0.0);
     }
 
@@ -467,5 +529,36 @@ mod tests {
         // Rays only with a low sun.
         assert!(at("2026-12-10T08:00:00Z").sun_rays > 0.5, "17:00 local, sun just above the horizon");
         assert_eq!(at("2026-12-10T03:00:00Z").sun_rays, 0.0);
+    }
+
+    #[test]
+    fn precipitation_and_lightning() {
+        let cfg = Config::default();
+        let space = SkySpace::new(&[mon(0.0, 0.0)], &scene(), SkyGap::Ignore);
+        let base = SkyFrame::compute(&space, &cfg, utc("2026-12-05T03:00:00Z"), 0.0);
+        let mut rain = base.clone();
+        rain.apply_weather(&WeatherState::preset("rain").unwrap(), 0.0, 180.0);
+        assert_eq!(rain.fx.kind, 1);
+        assert!(rain.light.wet > 0.5 && rain.light.snow == 0.0);
+        let mut snow = base.clone();
+        snow.apply_weather(&WeatherState::preset("snow").unwrap(), 0.0, 180.0);
+        assert_eq!(snow.fx.kind, 2);
+        assert!(snow.light.snow > 0.5 && snow.light.wet == 0.0);
+        assert_eq!(base.fx.kind, 0);
+        // Wind from the left (east, 90 deg, viewer facing south) leans the fall to the right.
+        let mut w = WeatherState::preset("rain").unwrap();
+        (w.wind_dir, w.wind_kmh) = (90.0, 30.0);
+        let mut r = base.clone();
+        r.apply_weather(&w, 0.0, 180.0);
+        assert!(r.fx.slant > 0.2, "{}", r.fx.slant);
+        // Lightning: only storms, brief, repeatable, and it does happen.
+        let flashes: Vec<f32> = (0..4000).map(|i| lightning(i as f64 * 0.05)).collect();
+        assert!(flashes.iter().all(|f| (0.0..=1.0).contains(f)));
+        let on = flashes.iter().filter(|f| **f > 0.3).count();
+        assert!((20..1200).contains(&on), "{on} bright samples in 200 s");
+        assert_eq!(lightning(123.4), lightning(123.4));
+        let mut calm = base.clone();
+        calm.apply_weather(&WeatherState::preset("rain").unwrap(), 5.0, 180.0);
+        assert_eq!(calm.fx.flash, 0.0, "plain rain has no lightning");
     }
 }

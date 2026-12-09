@@ -26,7 +26,7 @@ pub fn run(args: &Args, out: &Path) -> Result<(), String> {
     let space = common::sky_space(&cfg, &common::layout_monitors(&layout));
     let drift = args.seconds.unwrap_or(0) as f64;
     let mut frame = SkyFrame::compute(&space, &cfg, time.now(), drift);
-    frame.apply_weather(&weather.current(time.is_real_time()));
+    frame.apply_weather(&weather.current(time.is_real_time()), drift, cfg.scene.view_azimuth);
     eprintln!("time {}  sun elevation {:.1} deg  sun {:?}  moon {:?} phase {:.2}", time.now_local(), frame.sun_elevation, frame.sun, frame.moon, frame.moon_phase);
     let off = Offscreen::new(&gpu, size);
     renderer.draw(&off.view, size, &rects, &space.monitors, 0, &cfg, &frame, drift as f32);
