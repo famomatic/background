@@ -169,6 +169,13 @@ impl Gen {
         let pier = Attr::flat(mat(kind::STEEL, 1), [0.0, 0.6]);
         let (x0, x1) = (shore_x, shore_x + dir * len);
         self.mesh.quad([[x0.min(x1), y - 0.006], [x0.max(x1), y - 0.006], [x0.max(x1), y + 0.006], [x0.min(x1), y + 0.006]], [0.5; 4], pier);
+        // Lamps along the pier.
+        let lamp = Attr::flat(mat(kind::LAMP, 0), [0.0, 0.0]);
+        let mut lx = x0.min(x1) + 0.02;
+        while lx < x0.max(x1) {
+            self.mesh.quad([[lx - 0.0016, y - 0.013], [lx + 0.0016, y - 0.013], [lx + 0.0016, y - 0.0095], [lx - 0.0016, y - 0.0095]], [0.5; 4], lamp);
+            lx += 0.035;
+        }
         let cx = shore_x + dir * 0.03;
         let steel = Attr::flat(mat(kind::STEEL, 0), [0.0, 0.0]);
         self.mesh.quad([[cx - 0.003, y - 0.075], [cx + 0.003, y - 0.075], [cx + 0.003, y], [cx - 0.003, y]], [0.5; 4], steel);
@@ -179,6 +186,21 @@ impl Gen {
         );
     }
 
+    /// Street lamps along the foot of one row of the city.
+    fn street_lamps(&mut self, rng: &mut Rng, y: f32, s: f32, depth: f32) {
+        let lamp = Attr::flat(mat(kind::LAMP, 0), [0.0, 0.0]);
+        let step = s * 0.026;
+        let mut x = self.city_x0 + rng.f() * step;
+        while x < self.city_x1 {
+            if rng.f() < 0.25 + 0.6 * self.density(x) {
+                let sz = 0.0007 + 0.0016 * s;
+                let yy = y + 0.002 + 0.004 * s * rng.f();
+                self.mesh.quad([[x - sz, yy - sz], [x + sz, yy - sz], [x + sz, yy + sz], [x - sz, yy + sz]], [depth; 4], lamp);
+            }
+            x += step * rng.range(0.7, 1.4);
+        }
+    }
+
     fn density(&self, x: f32) -> f32 {
         let d = (x - self.centre) / self.sigma;
         (-d * d).exp()
@@ -187,6 +209,7 @@ impl Gen {
     fn city(&mut self) {
         let (a, hy) = (self.aspect, self.hy);
         let mut rng = self.rng(11);
+        let mut lamp_rng = self.rng(12);
         // Landmark towers: a few tall, narrow, near the centre, in the middle rows.
         let towers: Vec<(f32, usize)> = (0..3)
             .map(|i| (self.centre + (rng.f() - 0.5) * 0.22 * a + (i as f32 - 1.0) * 0.05 * a, 4 + rng.int(4) as usize))
@@ -228,6 +251,7 @@ impl Gen {
                 }
                 x += w + gap;
             }
+            self.street_lamps(&mut lamp_rng, y_base, s, depth);
         }
     }
 
@@ -392,6 +416,13 @@ mod tests {
         k.sort();
         k.dedup();
         k
+    }
+
+    #[test]
+    fn there_are_street_lamps() {
+        let g = scene(SceneParams::default());
+        let n = g.vertices.iter().filter(|v| v.material >> 4 == kind::LAMP).count();
+        assert!(n > 60, "{n} lamp vertices");
     }
 
     #[test]

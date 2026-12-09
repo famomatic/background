@@ -107,12 +107,14 @@ pub struct WeatherSource {
     preset: Option<WeatherState>,
     rx: Option<Receiver<WeatherState>>,
     live: Option<(WeatherState, Instant)>,
+    /// Wetness and snow cover outlast the precipitation: they build up and dry/melt slowly.
+    surface: Option<(f32, f32, Instant)>,
 }
 
 impl WeatherSource {
     /// No network: the override preset if any, otherwise fair weather (screenshots, tests).
     pub fn fixed(cfg: &Config) -> WeatherSource {
-        WeatherSource { preset: WeatherState::preset(&cfg.weather.override_), rx: None, live: None }
+        WeatherSource { preset: WeatherState::preset(&cfg.weather.override_), rx: None, live: None, surface: None }
     }
 
     pub fn new(cfg: &Config) -> WeatherSource {
@@ -171,9 +173,23 @@ impl WeatherSource {
                 self.live = Some((w, Instant::now()));
             }
         }
-        match self.live {
+        let mut w = match self.live {
             Some((w, at)) if real_time && at.elapsed() < MAX_AGE => w,
             _ => WeatherState::CLEAR,
-        }
+        };
+        // Surfaces: wet within ~1.5 min of rain, dry again in ~20 min; snow settles in ~3 min and
+        // melts in ~1 h.
+        let now = Instant::now();
+        let (mut wet, mut snow, last) = self.surface.unwrap_or((w.wet, w.snow_cover, now));
+        let dt = now.duration_since(last).as_secs_f32();
+        let step = |cur: f32, target: f32, up: f32, down: f32| {
+            if target > cur { (cur + dt / up).min(target) } else { (cur - dt / down).max(target) }
+        };
+        wet = step(wet, w.wet, 90.0, 1200.0);
+        snow = step(snow, w.snow_cover, 180.0, 3600.0);
+        self.surface = Some((wet, snow, now));
+        w.wet = wet;
+        w.snow_cover = snow;
+        w
     }
 }

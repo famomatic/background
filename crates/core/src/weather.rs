@@ -23,12 +23,23 @@ pub struct WeatherState {
     pub wind_kmh: f32,
     /// Degrees the wind blows from.
     pub wind_dir: f32,
+    /// Wet surfaces 0..1 and snow on the ground 0..1. They follow the precipitation but also
+    /// outlast it (see `WeatherSource`), so they are their own values.
+    pub wet: f32,
+    pub snow_cover: f32,
 }
 
 impl WeatherState {
     /// The weather the wallpaper was designed around.
     pub const CLEAR: WeatherState =
-        WeatherState { cloud_cover: 0.30, fog: 0.0, precip: Precip::None, intensity: 0.0, thunder: false, wind_kmh: 10.0, wind_dir: 270.0 };
+        WeatherState { cloud_cover: 0.30, fog: 0.0, precip: Precip::None, intensity: 0.0, thunder: false, wind_kmh: 10.0, wind_dir: 270.0, wet: 0.0, snow_cover: 0.0 };
+
+    /// Surface wetness and snow cover that this precipitation would settle at.
+    pub fn settled(mut self) -> WeatherState {
+        self.wet = if self.precip == Precip::Rain { 0.35 + 0.65 * self.intensity } else { 0.0 };
+        self.snow_cover = if self.precip == Precip::Snow { 0.45 + 0.55 * self.intensity } else { 0.0 };
+        self
+    }
 
     /// How grey and heavy the sky is: 0 fair .. 1 dark overcast.
     pub fn overcast(&self) -> f32 {
@@ -47,7 +58,8 @@ impl WeatherState {
             "snow" => WeatherState { cloud_cover: 0.95, precip: Precip::Snow, intensity: 0.6, wind_kmh: 5.0, ..c },
             "storm" => WeatherState { cloud_cover: 1.0, precip: Precip::Rain, intensity: 1.0, thunder: true, wind_kmh: 35.0, ..c },
             _ => return None,
-        })
+        }
+        .settled())
     }
 
     /// WMO weather interpretation code, plus the measured values when the service gave them.
@@ -88,7 +100,10 @@ impl WeatherState {
             thunder,
             wind_kmh: wind_kmh as f32,
             wind_dir: wind_dir as f32,
+            wet: 0.0,
+            snow_cover: 0.0,
         }
+        .settled()
     }
 }
 

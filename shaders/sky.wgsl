@@ -290,6 +290,20 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
     if (i.flags.x > 0.5) {
         let gl = textureSampleLevel(lit, lit_s, i.uv, 0.0);
         col = mix(col, gl.rgb, gl.a);
+        // Rain hitting the near ground: small flattened rings that grow and fade.
+        if (g.fx.x > 0.5 && g.fx.x < 1.5 && gl.a > 0.5 && pos.y < -2.5) {
+            let cellw = vec2<f32>(1.7, 0.75);
+            let q = pos / cellw;
+            let c = floor(q);
+            let h = hash2(vec2<i32>(i32(c.x), i32(c.y) + 4001));
+            if (h < 0.18 + 0.45 * g.fx.y) {
+                let phase = fract(g.win.z * 1.6 + h * 9.0);
+                let o = (fract(q) - vec2<f32>(0.25 + 0.5 * hash2(vec2<i32>(i32(c.x) + 3, i32(c.y) + 17)), 0.5)) * cellw;
+                let r = phase * 0.55;
+                let ring = 1.0 - smoothstep(0.0, 0.05 + px, abs(length(vec2<f32>(o.x, o.y / 0.38)) - r));
+                col = col + vec3<f32>(0.7, 0.78, 0.9) * ring * (1.0 - phase) * (1.0 - phase) * 0.5 * smoothstep(-2.5, -5.0, pos.y);
+            }
+        }
         // Window bloom (mip 1 of the lit texture).
         col = col + textureSampleLevel(lit, lit_s, i.uv, 1.0).rgb;
     } else {
@@ -299,7 +313,7 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
 
     // Lightning lights the whole picture; falling rain and snow go in front of it.
     if (g.fx.w > 0.001) {
-        col = col + vec3<f32>(0.62, 0.68, 0.95) * g.fx.w * (0.18 + 0.45 * cl.a);
+        col = col * (1.0 + 0.8 * g.fx.w) + vec3<f32>(0.62, 0.68, 0.95) * g.fx.w * (0.14 + 0.45 * cl.a);
     }
     if (g.fx.x > 0.5) {
         let day = 1.0 - 0.6 * g.params.y;

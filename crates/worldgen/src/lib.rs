@@ -28,6 +28,8 @@ pub mod kind {
     pub const HULL: u32 = 9;
     pub const STEEL: u32 = 10;
     pub const HILL: u32 = 11;
+    /// A street or pier lamp: a dot that glows once it is dark.
+    pub const LAMP: u32 = 12;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

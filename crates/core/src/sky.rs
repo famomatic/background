@@ -342,8 +342,8 @@ impl SkyFrame {
         l.haze = self.horizon;
         l.sky = Rgb::new((self.zenith.r + self.horizon.r) / 2.0, (self.zenith.g + self.horizon.g) / 2.0, (self.zenith.b + self.horizon.b) / 2.0);
         l.fog = fog;
-        l.wet = if w.precip == Precip::Rain { 0.35 + 0.65 * w.intensity } else { 0.0 };
-        l.snow = if w.precip == Precip::Snow { 0.45 + 0.55 * w.intensity } else { 0.0 };
+        l.wet = w.wet;
+        l.snow = w.snow_cover;
         let rel = (w.wind_dir as f64 - view_azimuth).to_radians();
         self.fx = Fx {
             kind: match w.precip {

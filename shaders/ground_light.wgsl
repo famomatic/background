@@ -76,6 +76,7 @@ fn albedo(kind: u32, v: u32) -> vec3<f32> {
             return hex(0x676c74u);
         }
         case 11u: { if (v == 1u) { return hex(0x4c7c58u); } return hex(0x2b4b3bu); } // hills (foreground darkest)
+        case 12u: { return hex(0x9a9aa2u); } // lamp (off)
         default: { return vec3<f32>(1.0, 0.0, 1.0); }
     }
 }
@@ -101,9 +102,28 @@ fn window_color(id: f32) -> vec3<f32> {
     return c * (0.65 + 0.35 * fract(id * 5.17 + 0.6));
 }
 
+const LAMP_COLOR: vec3<f32> = vec3<f32>(1.0, 0.8, 0.46);
+
+fn hash_i(p: vec2<i32>) -> f32 {
+    var h = u32(p.x) * 374761393u + u32(p.y) * 668265263u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return f32((h ^ (h >> 16u)) & 65535u) / 65535.0;
+}
+
+// Smooth value noise for the puddles.
+fn vn(p: vec2<f32>) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash_i(i), hash_i(i + vec2<i32>(1, 0)), u.x), mix(hash_i(i + vec2<i32>(0, 1)), hash_i(i + vec2<i32>(1, 1)), u.x), u.y);
+}
+
 // Light given off by the window at `p` (0 where there is none or it is off).
 fn window_emit(p: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
     let m = load_mat(p, dims);
+    if ((m >> 4u) == 12u) {
+        return LAMP_COLOR * (0.55 + 0.45 * load_depth(p, dims)) * smoothstep(0.02, 0.3, L.misc.w);
+    }
     if ((m >> 4u) != 3u) { return vec3<f32>(0.0); }
     let em = textureLoad(g_emis, p, 0).rg;
     if (em.x < 0.1 || em.y >= L.misc.w) { return vec3<f32>(0.0); }
@@ -167,9 +187,20 @@ fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     if (wet > 0.0 && (kind == 7u || kind == 2u || kind == 5u || kind == 4u || kind == 11u)) {
         col = mix(col, L.sky.rgb * (0.55 + 0.4 * depth), 0.22 * wet * (1.0 - 0.5 * snowy));
     }
+    // Puddles on near ground once it has been raining a while: patches that mirror the sky.
+    if (wet > 0.5 && snowy < 0.2 && depth > 0.55 && (kind == 7u || kind == 2u || kind == 11u)) {
+        let q = vec2<f32>(f32(p.x) / f32(dims.y) * 9.0, f32(p.y) / f32(dims.y) * 26.0);
+        let pud = smoothstep(0.60, 0.66, vn(q) * 0.65 + vn(q * 2.3 + vec2<f32>(5.0, 9.0)) * 0.35)
+            * smoothstep(0.5, 0.9, wet) * smoothstep(0.55, 0.75, depth);
+        col = mix(col, L.sky.rgb * 0.95 + vec3<f32>(0.03), 0.65 * pud);
+    }
     let luma = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
     col = mix(col, vec3<f32>(luma), fog * 0.35);
     col = mix(col, L.haze.rgb, fog);
+    // Lamps come on with the windows.
+    if (kind == 12u) {
+        col = mix(col, LAMP_COLOR * (0.9 + 0.2 * depth), smoothstep(0.02, 0.3, L.misc.w) * 0.95);
+    }
     // Lit windows shine through the haze.
     if (kind == 3u && em.x > 0.1 && em.y < L.misc.w) {
         col = mix(col, window_color(em.y) * (0.9 + 0.2 * depth), clamp(em.x, 0.0, 1.0) * 0.92 * (1.0 - 0.5 * fog));
