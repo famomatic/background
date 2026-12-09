@@ -132,7 +132,8 @@ impl App {
                     g
                 }
             };
-            let size = window.inner_size();
+            // The swapchain follows the monitor's real pixels, whatever size the window reports.
+            let size = winit::dpi::PhysicalSize::new(rect.width() as u32, rect.height() as u32);
             let info = gpu.adapter.get_info();
             let cross = embed::display_adapter().is_some_and(|d| d != (info.vendor, info.device));
             self.cross_gpu = cross;

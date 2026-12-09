@@ -183,7 +183,9 @@ fn window_gain(id: f32) -> f32 {
 
 // ---- rain, snow -----------------------------------------------------------------------
 
-// Rain: three layers of slanted streaks falling at different speeds (far = short and slow).
+// Rain: three layers of slanted streaks falling at different speeds (far = short and slow). A
+// column re-rolls whether it has a streak, and where, every time one falls past, so the pattern
+// never repeats.
 fn rain(pos: vec2<f32>, px: f32) -> f32 {
     var acc = 0.0;
     for (var k = 0; k < 3; k = k + 1) {
@@ -191,20 +193,53 @@ fn rain(pos: vec2<f32>, px: f32) -> f32 {
         let cw = 2.6 - 0.7 * kf;                          // column width (cm)
         let period = 11.0 - 2.0 * kf;                     // vertical repeat (cm)
         let len = 6.0 - 1.5 * kf;                         // streak length (cm)
-        let speed = 45.0 + 28.0 * kf;                     // cm/s
+        let speed = 20.0 + 13.0 * kf;                     // cm/s
         var q = vec2<f32>(pos.x - pos.y * g.fx.z, pos.y + g.win.z * speed);
         q.x = q.x + kf * 17.3;
         let col = floor(q.x / cw);
-        let h = hash2(vec2<i32>(i32(col), 91 + k));
+        let ci = i32(col);
+        let phase = hash2(vec2<i32>(ci, 91 + k));
+        let yy = (q.y + phase * period * 7.0) / period;
+        let cyc = i32(floor(yy));
+        let y = fract(yy) * period;
+        let h = hash2(vec2<i32>(ci * 131 + cyc * 7919, 311 + k));
         if (h > 0.22 + 0.6 * g.fx.y) { continue; }
-        let h2 = hash2(vec2<i32>(i32(col), 7 + k * 13));
+        let h2 = hash2(vec2<i32>(ci * 17 + cyc * 104729, 7 + k * 13));
         let xc = (0.15 + 0.7 * h2) * cw;
         let dx = abs((q.x - col * cw) - xc);
-        let y = fract((q.y + h * period * 7.0) / period) * period;
         let along = 1.0 - y / len;
         let w = max(px * 0.9, 0.035);
         let a = (1.0 - smoothstep(0.0, w, dx)) * clamp(along, 0.0, 1.0);
         acc = acc + a * (0.55 - 0.12 * kf);
+    }
+    return acc;
+}
+
+// Rain hitting the ground: rings that grow and fade, in three depth bands (far = small and
+// dense, near = big). Each ring re-rolls its place every time it fades, so they do not repeat.
+fn splash(pos: vec2<f32>, px: f32, depth: f32) -> f32 {
+    var acc = 0.0;
+    for (var b = 0; b < 3; b = b + 1) {
+        let bf = f32(b);
+        let centre = 0.2 + 0.3 * bf;
+        let w = 1.0 - smoothstep(0.0, 0.18, abs(depth - centre));
+        if (w <= 0.01) { continue; }
+        let cs = vec2<f32>(0.55 + 0.75 * bf, 0.25 + 0.32 * bf);   // cell size (cm): far small, near big
+        let q = pos / cs;
+        let c = floor(q);
+        let ci = vec2<i32>(i32(c.x), i32(c.y));
+        let ph = hash2(vec2<i32>(ci.x + 3 * b, ci.y + 4001));
+        let tt = g.win.z * 1.1 + ph * 7.0;
+        let cyc = i32(floor(tt));
+        let phase = fract(tt);
+        let h = hash2(vec2<i32>(ci.x * 31 + cyc * 7919, ci.y * 17 + cyc * 104729 + 5000 * (b + 1)));
+        if (h > 0.16 + 0.4 * g.fx.y) { continue; }
+        let jx = hash2(vec2<i32>(ci.x * 3 + cyc * 13, ci.y + cyc * 5 + 6000 * (b + 1)));
+        let jy = hash2(vec2<i32>(ci.x + cyc * 29, ci.y * 7 + cyc * 3 + 7000 * (b + 1)));
+        let o = (fract(q) - vec2<f32>(0.25 + 0.5 * jx, 0.3 + 0.4 * jy)) * cs;
+        let r = phase * 0.42 * cs.x;
+        let ring = 1.0 - smoothstep(0.0, 0.03 + 0.5 * px + 0.02 * bf, abs(length(vec2<f32>(o.x, o.y / 0.4)) - r));
+        acc = acc + ring * (1.0 - phase) * (1.0 - phase) * w;
     }
     return acc;
 }
@@ -333,18 +368,11 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
         // Lit windows and lamps, flickering with the music.
         let em = textureSampleLevel(lit, lit_s, i.uv, 1, 0.0);
         col = col + em.rgb * window_gain(em.a);
-        // Rain hitting the near ground: small flattened rings that grow and fade.
-        if (g.fx.x > 0.5 && g.fx.x < 1.5 && gl.a > 0.5 && pos.y < -2.5) {
-            let cellw = vec2<f32>(1.7, 0.75);
-            let q = pos / cellw;
-            let c = floor(q);
-            let h = hash2(vec2<i32>(i32(c.x), i32(c.y) + 4001));
-            if (h < 0.18 + 0.45 * g.fx.y) {
-                let phase = fract(g.win.z * 1.6 + h * 9.0);
-                let o = (fract(q) - vec2<f32>(0.25 + 0.5 * hash2(vec2<i32>(i32(c.x) + 3, i32(c.y) + 17)), 0.5)) * cellw;
-                let r = phase * 0.55;
-                let ring = 1.0 - smoothstep(0.0, 0.05 + px, abs(length(vec2<f32>(o.x, o.y / 0.38)) - r));
-                col = col + vec3<f32>(0.7, 0.78, 0.9) * ring * (1.0 - phase) * (1.0 - phase) * 0.5 * smoothstep(-2.5, -5.0, pos.y);
+        // Rain hitting flat ground (not trees or buildings), sized by distance.
+        if (g.fx.x > 0.5 && g.fx.x < 1.5) {
+            let inf = textureSampleLevel(lit, lit_s, i.uv, 2, 0.0);
+            if (inf.r > 0.99 && gl.a > 0.5) {
+                col = col + vec3<f32>(0.7, 0.78, 0.9) * splash(pos, px, inf.g) * (0.25 + 0.5 * inf.g);
             }
         }
         // Window bloom (mip 1 of the lit texture).

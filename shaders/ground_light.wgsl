@@ -253,13 +253,22 @@ fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
 struct LitOut {
     @location(0) lit: vec4<f32>,
     @location(1) emis: vec4<f32>,
+    @location(2) info: vec4<f32>,
 };
+
+// What the surface is, for effects drawn later: r = flat ground rain can splash on (ground, road,
+// hills, water; not trees, buildings, sky), g = depth.
+fn info_at(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
+    let kind = load_mat(p, dims) >> 4u;
+    let flat_ground = kind == 2u || kind == 7u || kind == 11u || kind == 5u;
+    return vec4<f32>(select(0.0, 1.0, flat_ground), load_depth(p, dims), 0.0, 1.0);
+}
 
 @fragment
 fn fs(@builtin(position) frag: vec4<f32>) -> LitOut {
     let p = vec2<i32>(frag.xy);
     let dims = vec2<i32>(textureDimensions(g_mat));
-    return LitOut(lit_color(frag), emit_at(p, dims));
+    return LitOut(lit_color(frag), emit_at(p, dims), info_at(p, dims));
 }
 
 fn lit_color(frag: vec4<f32>) -> vec4<f32> {

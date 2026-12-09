@@ -49,10 +49,12 @@ struct Target {
     rev: u64,
     /// The whole `lit` texture (2D array): layer 0 mip 0 is the lit ground, layer 0 mip 1 the window
     /// glow (half size), layer 1 the light of the lit windows and lamps (premultiplied, alpha = a
-    /// per-window id) that the sky pass adds, so it can modulate them every frame.
+    /// per-window id) that the sky pass adds, so it can modulate them every frame, layer 2 what the
+    /// surface is (r = flat ground that rain splashes on, g = depth).
     lit_view: wgpu::TextureView,
     lit_mip0: wgpu::TextureView,
     emis_mip0: wgpu::TextureView,
+    info_mip0: wgpu::TextureView,
     glow_mip: wgpu::TextureView,
     light_bg: wgpu::BindGroup,
     light_buf: wgpu::Buffer,
@@ -234,6 +236,12 @@ impl GroundPass {
                         resolve_target: None,
                         ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
                     }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &t.info_mip0,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                    }),
                 ],
                 ..Default::default()
             });
@@ -271,7 +279,7 @@ impl GroundPass {
         let depth = tex(gpu, "g depth", size, DEPTH_FORMAT, rt);
         let normal = tex(gpu, "g normal", size, NORMAL_FORMAT, rt);
         let emis = tex(gpu, "g emissive", size, EMISSIVE_FORMAT, rt);
-        let lit = tex_layers(gpu, "lit ground", size, LIT_FORMAT, rt, 2, 2);
+        let lit = tex_layers(gpu, "lit ground", size, LIT_FORMAT, rt, 2, 3);
         let views: Vec<wgpu::TextureView> = [&mat, &depth, &normal, &emis].iter().map(|t| t.create_view(&Default::default())).collect();
         let lit_view = lit.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -287,7 +295,7 @@ impl GroundPass {
                 ..Default::default()
             })
         };
-        let (lit_mip0, emis_mip0, glow_mip) = (one(0, 0), one(0, 1), one(1, 0));
+        let (lit_mip0, emis_mip0, info_mip0, glow_mip) = (one(0, 0), one(0, 1), one(0, 2), one(1, 0));
 
         let vbuf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ground vertices"),
@@ -335,7 +343,7 @@ impl GroundPass {
             ],
         });
         // The G-buffer textures live on inside the bind group.
-        Target { size, rev, lit_view, lit_mip0, emis_mip0, glow_mip, light_bg, light_buf, last: None, dirty: true }
+        Target { size, rev, lit_view, lit_mip0, emis_mip0, info_mip0, glow_mip, light_bg, light_buf, last: None, dirty: true }
     }
 }
 
@@ -394,7 +402,7 @@ fn build_light(gpu: &Gpu, layout: &wgpu::BindGroupLayout, wgsl: &str, entry: &st
         source: wgpu::ShaderSource::Wgsl(wgsl.into()),
     });
     let one = [Some(LIT_FORMAT.into())];
-    let two = [Some(LIT_FORMAT.into()), Some(LIT_FORMAT.into())];
+    let two = [Some(LIT_FORMAT.into()), Some(LIT_FORMAT.into()), Some(LIT_FORMAT.into())];
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ground light"),
         bind_group_layouts: &[Some(layout)],

@@ -156,7 +156,7 @@ impl SkyPass {
             &gpu.queue,
             &wgpu::TextureDescriptor {
                 label: Some("no ground"),
-                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 2 },
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 3 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -166,7 +166,7 @@ impl SkyPass {
                 texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
-            &[0; 8],
+            &[0; 12],
         );
         let empty = empty_tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let (pipeline, cloud_pipeline) = build_pipelines(&gpu, &[&layout, &ground_layout], format, &shader.source())?;

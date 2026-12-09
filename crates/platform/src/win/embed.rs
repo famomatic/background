@@ -82,6 +82,20 @@ pub fn find_desktop_parent() -> Result<DesktopParent, String> {
     }
 }
 
+/// Runs `f` with this thread in the system-DPI-aware context. The desktop layer (Progman) is
+/// system aware; a child placed by a per-monitor-aware thread came out 1.5x too large on a 150 %
+/// monitor (the picture was magnified and cropped). Placing it from a system-aware context with
+/// the monitor's real pixel rectangle gives the right size and position.
+fn with_system_dpi<T>(f: impl FnOnce() -> T) -> T {
+    use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE};
+    unsafe {
+        let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+        let r = f();
+        SetThreadDpiAwarenessContext(old);
+        r
+    }
+}
+
 /// Like [`attach`] for a window made by another library (e.g. winit), given as a
 /// raw `HWND` value. The wallpaper WorkerW is layered, so the child must be
 /// layered too or it is never composited (verified on 24H2).
@@ -121,6 +135,10 @@ pub fn refresh_wallpaper() {
 /// Makes `window` a child of the desktop layer and places it over `monitor`
 /// (virtual-desktop pixels; the origin can be negative).
 pub fn attach(window: HWND, parent: &DesktopParent, monitor: RectI) -> Result<(), String> {
+    with_system_dpi(|| attach_inner(window, parent, monitor))
+}
+
+fn attach_inner(window: HWND, parent: &DesktopParent, monitor: RectI) -> Result<(), String> {
     unsafe {
         SetParent(window, Some(parent.hwnd)).map_err(|e| format!("SetParent: {e}"))?;
         let style = GetWindowLongPtrW(window, GWL_STYLE) as u32;
