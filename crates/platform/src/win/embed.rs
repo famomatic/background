@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, SendMessageTimeoutW, SetParent, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SMTO_NORMAL,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_CHILD, WS_CLIPSIBLINGS, WS_POPUP,
     GWL_EXSTYLE, LWA_ALPHA, SetLayeredWindowAttributes, SystemParametersInfoW, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER,
-    WS_EX_LAYERED,
+    WS_EX_LAYERED, HWND_BOTTOM, SWP_NOMOVE, SWP_NOSIZE,
 };
 
 /// Which window layout the shell is using.
@@ -26,6 +26,12 @@ pub enum Structure {
 pub struct DesktopParent {
     pub hwnd: HWND,
     pub structure: Structure,
+    /// 24H2: wallpaper windows go directly behind this sibling (the icon layer,
+    /// `SHELLDLL_DefView`), which keeps them above the wallpaper WorkerW and
+    /// under the icons. `None` = ordinary child of `hwnd`.
+    pub behind: Option<HWND>,
+    /// 24H2: the wallpaper WorkerW, which must stay the bottom-most child.
+    pub worker: Option<HWND>,
 }
 
 /// Finds the window to parent wallpaper windows to. Detects the layout from
@@ -56,11 +62,21 @@ pub fn find_desktop_parent() -> Result<DesktopParent, String> {
         let mut s = Search { found: None };
         let _ = EnumWindows(Some(each), LPARAM(&mut s as *mut Search as isize));
         if let Some(hwnd) = s.found {
-            return Ok(DesktopParent { hwnd, structure: Structure::Classic });
+            return Ok(DesktopParent { hwnd, structure: Structure::Classic, behind: None, worker: None });
         }
         // 24H2: the wallpaper WorkerW is a child of Progman.
-        if let Ok(hwnd) = FindWindowExW(Some(progman), None, w!("WorkerW"), None) {
-            return Ok(DesktopParent { hwnd, structure: Structure::ProgmanChild });
+        // Windows hosts a layered icon layer (DefView) in Progman and draws the wallpaper in a
+        // child WorkerW under it. Our windows are layered children of Progman placed between
+        // the two, so they survive the WorkerW being recreated and never cover the icons.
+        if let Ok(worker) = FindWindowExW(Some(progman), None, w!("WorkerW"), None) {
+            let defview = FindWindowExW(Some(progman), None, w!("SHELLDLL_DefView"), None)
+                .map_err(|_| "Progman has a WorkerW but no SHELLDLL_DefView".to_string())?;
+            return Ok(DesktopParent {
+                hwnd: progman,
+                structure: Structure::ProgmanChild,
+                behind: Some(defview),
+                worker: Some(worker),
+            });
         }
         Err("no WorkerW found in either layout; run `embed-spike --dump` and report the output".into())
     }
@@ -97,16 +113,22 @@ pub fn attach(window: HWND, parent: &DesktopParent, monitor: RectI) -> Result<()
         // Child coordinates are relative to the parent, so convert from screen.
         let mut p = POINT { x: monitor.left, y: monitor.top };
         let _ = ScreenToClient(parent.hwnd, &mut p);
+        let flags = SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW;
         SetWindowPos(
             window,
-            None,
+            parent.behind,
             p.x,
             p.y,
             monitor.width(),
             monitor.height(),
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            if parent.behind.is_some() { flags } else { flags | SWP_NOZORDER },
         )
-        .map_err(|e| format!("SetWindowPos: {e}"))
+        .map_err(|e| format!("SetWindowPos: {e}"))?;
+        // New children land on top of siblings; keep the wallpaper layer at the bottom.
+        if let Some(worker) = parent.worker {
+            let _ = SetWindowPos(worker, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        Ok(())
     }
 }
 
