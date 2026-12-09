@@ -13,12 +13,14 @@ pub struct Location {
     pub longitude: f64,
     /// A place name to search for (PLAN §18.2). When set it wins over latitude/longitude.
     pub query: String,
+    /// Display name of the place the coordinates belong to (written by the settings page).
+    pub name: String,
     /// Language of the place names the search returns.
     pub language: String,
 }
 impl Default for Location {
     fn default() -> Self {
-        Self { latitude: 37.5665, longitude: 126.9780, query: String::new(), language: "ko".into() }
+        Self { latitude: 37.5665, longitude: 126.9780, query: String::new(), name: String::new(), language: "ko".into() }
     }
 }
 

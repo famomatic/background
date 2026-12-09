@@ -5,6 +5,9 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Set when the device is lost (driver reset, GPU removed, resume from sleep): everything built
+    /// on it must be made again.
+    lost: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The wgpu instance for a wallpaper window. On Windows it is DX12 only: a Vulkan
@@ -64,7 +67,18 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("cannot create GPU device: {e}"))?;
-        Ok(Arc::new(Gpu { instance, adapter, device, queue }))
+        let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = lost.clone();
+        device.set_device_lost_callback(move |reason, msg| {
+            eprintln!("GPU device lost ({reason:?}): {msg}");
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        Ok(Arc::new(Gpu { instance, adapter, device, queue, lost }))
+    }
+
+    /// True once the device has been lost.
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn describe(&self) -> String {

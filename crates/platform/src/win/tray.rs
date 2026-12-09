@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCmd {
+    Settings,
     TogglePause,
     OpenConfig,
     Reload,
@@ -30,6 +31,7 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static ICON: Mutex<isize> = Mutex::new(0);
 
 const WM_TRAY: u32 = WM_APP + 1;
+const ID_SETTINGS: usize = 6;
 const ID_PAUSE: usize = 1;
 const ID_CONFIG: usize = 2;
 const ID_RELOAD: usize = 3;
@@ -113,6 +115,7 @@ unsafe fn show_menu(hwnd: HWND) {
         let t = wide(text);
         let _ = AppendMenuW(menu, if checked { MF_STRING | MF_CHECKED } else { MF_STRING }, id, PCWSTR(t.as_ptr()));
     };
+    add(ID_SETTINGS, "설정 열기…", false);
     add(ID_PAUSE, if paused { "재개" } else { "일시정지" }, false);
     add(ID_CONFIG, "설정 파일 열기", false);
     add(ID_RELOAD, "설정 다시 읽기", false);
@@ -126,6 +129,7 @@ unsafe fn show_menu(hwnd: HWND) {
     let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, Some(0), hwnd, None).0 as usize;
     let _ = DestroyMenu(menu);
     let c = match cmd {
+        ID_SETTINGS => TrayCmd::Settings,
         ID_PAUSE => TrayCmd::TogglePause,
         ID_CONFIG => TrayCmd::OpenConfig,
         ID_RELOAD => TrayCmd::Reload,

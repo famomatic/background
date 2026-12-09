@@ -27,6 +27,10 @@ struct Mon {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     pass: common::Renderer,
+    gpu: Arc<Gpu>,
+    /// Consecutive frames the surface was unusable (lost/outdated): a few are normal, many mean
+    /// the swapchain is gone.
+    bad_frames: u32,
 }
 
 struct App {
@@ -35,6 +39,8 @@ struct App {
     /// 0 none, 1 rain, 2 snow: falling things need a steadier frame rate.
     fx_kind: u8,
     tray: Option<tray::Tray>,
+    /// The settings page server, started the first time the tray asks for it.
+    settings_url: Option<String>,
     /// Paused from the tray.
     paused: bool,
     /// Per monitor: a window covers it completely (nothing to draw).
@@ -78,6 +84,7 @@ pub fn run(args: Args) -> Result<(), String> {
     let cfg_seen = cfg_path.as_deref().and_then(common::mtime);
     let mut app = App {
         tray: None,
+        settings_url: None,
         paused: false,
         covered: Vec::new(),
         on_battery: false,
@@ -160,8 +167,8 @@ impl App {
                 [rect.width() as f32 * cm_per_px, rect.height() as f32 * cm_per_px],
             ));
             surface.configure(&gpu.device, &config);
-            let pass = common::Renderer::new(gpu, config.format, self.args.shader_dir.as_deref())?;
-            self.mons.push(Mon { window, surface, config, pass });
+            let pass = common::Renderer::new(gpu.clone(), config.format, self.args.shader_dir.as_deref())?;
+            self.mons.push(Mon { window, surface, config, pass, gpu, bad_frames: 0 });
         }
         self.space = Some(common::sky_space(&self.cfg, &cm));
         Ok(())
@@ -174,6 +181,17 @@ impl App {
         let cmds = self.tray.as_ref().map(|t| t.poll()).unwrap_or_default();
         for c in cmds {
             match c {
+                tray::TrayCmd::Settings => {
+                    if self.settings_url.is_none() {
+                        if let Some(p) = self.cfg_path.clone() {
+                            self.settings_url = crate::settings::start(p).map(|s| s.url);
+                        }
+                    }
+                    match &self.settings_url {
+                        Some(u) => system::open_path(u),
+                        None => eprintln!("settings: cannot start the settings page"),
+                    }
+                }
                 tray::TrayCmd::TogglePause => self.paused = !self.paused,
                 tray::TrayCmd::Reload => reload = true,
                 tray::TrayCmd::OpenConfig => {
@@ -226,10 +244,11 @@ impl App {
         // Monitors plugged or unplugged, resolution or DPI changed, or Explorer restarted (its
         // desktop layer is a new window): make the windows again.
         let rects: Vec<RectI> = embed::monitor_rects().into_iter().map(|(r, _)| r).collect();
-        let stale = self.mons.is_empty() || rects != self.rects_sig || !system::window_alive(self.parent_hwnd);
+        let gpu_gone = self.mons.iter().any(|m| m.gpu.is_lost() || m.bad_frames > 30);
+        let stale = self.mons.is_empty() || rects != self.rects_sig || !system::window_alive(self.parent_hwnd) || gpu_gone;
         if stale || reload {
             if stale {
-                eprintln!("desktop changed: rebuilding the wallpaper windows");
+                eprintln!("{}: rebuilding the wallpaper windows", if gpu_gone { "GPU lost or surface dead" } else { "desktop changed" });
             }
             self.mons.clear();
             self.space = None;
@@ -269,8 +288,12 @@ impl App {
             }
             let (w, h) = (m.config.width, m.config.height);
             let tex = match m.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+                wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                    m.bad_frames = 0;
+                    t
+                }
                 wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    m.bad_frames += 1;
                     m.surface.configure(m.pass.device(), &m.config);
                     continue;
                 }

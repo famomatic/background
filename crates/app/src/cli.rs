@@ -15,6 +15,7 @@ pub struct Args {
     pub weather: Option<String>,
     pub audio: Option<String>,
     pub list_audio: bool,
+    pub settings: bool,
     pub audio_test: bool,
     pub help: bool,
 }
@@ -24,6 +25,7 @@ hillview --preview [--layout FILE] [--config FILE] [--shader-dir DIR]
          [--screenshot OUT.png [--size WxH]]
 hillview --desktop [--seconds N]
 hillview --search NAME
+hillview --settings
 hillview --list-audio | --audio-test [--seconds N]
 
   --preview        run in an ordinary window
@@ -32,6 +34,7 @@ hillview --list-audio | --audio-test [--seconds N]
                    --screenshot: real seconds the clouds have drifted (default 0)
   --weather NAME   clear | cloudy | fog | rain | snow | storm: use this weather (no network)
   --audio VALUE    demo | LOW,MID,HIGH (e.g. 0.9,0.5,0.2): fake audio levels instead of the system sound
+  --settings       open the settings page in the browser (place search, weather, audio, display)
   --list-audio     list the output devices whose sound can be followed ([audio] device = \"name\")
   --audio-test     show the audio levels as bars for --seconds N (default 10)
   --search NAME    list matching places (Open-Meteo) and exit
@@ -55,6 +58,7 @@ pub fn parse<I: IntoIterator<Item = String>>(it: I) -> Result<Args, String> {
             "--desktop" => a.desktop = true,
             "--weather" => a.weather = Some(value(&mut it, &arg)?),
             "--audio" => a.audio = Some(value(&mut it, &arg)?),
+            "--settings" => a.settings = true,
             "--list-audio" => a.list_audio = true,
             "--audio-test" => a.audio_test = true,
             "--search" => a.search = Some(value(&mut it, &arg)?),
