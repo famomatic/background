@@ -136,6 +136,22 @@ fn fbm_low(p0: vec2<f32>, n0: i32) -> f32 {
 // ---- clouds -------------------------------------------------------------------------
 
 // Cloud density at a sky position (cm). > 0 is cloud.
+// Rounded puffs: 1 at a feature point, falling to 0 around it (cellular noise, nearest of 3x3).
+fn puffs(p: vec2<f32>) -> f32 {
+    let c = vec2<i32>(i32(floor(p.x)), i32(floor(p.y)));
+    let f = fract(p);
+    var best = 8.0;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let o = vec2<f32>(f32(x), f32(y));
+            let jit = vec2<f32>(hf(c.x + x, c.y + y), hf(c.x + x + 977, c.y + y + 311));
+            let d = distance(o + jit, f);
+            best = min(best, d);
+        }
+    }
+    return 1.0 - clamp(best * 1.25, 0.0, 1.0);
+}
+
 fn shape(h: f32) -> vec2<f32> {
     // Cumulus: a flat base, then billowing tops that thin out with height.
     let base = smoothstep(0.10, 0.16, h);
@@ -152,7 +168,15 @@ fn density(pos: vec2<f32>) -> vec2<f32> {
     let u = vec2<f32>((pos.x + g.params.w) / cell, pos.y / cell * 1.35);
     let n = fbm(u, cells);
     let sh = shape(h);
-    return n * sh.y + vec2<f32>(sh.x);
+    // Big masses from the noise, round "cauliflower" lobes on top of them from the puffs.
+    // (only on top of an existing mass: lobes on the cloud, not clouds out of nothing)
+    let b = puffs(u * 3.6);
+    let v = n + vec2<f32>(0.24 * b) * smoothstep(vec2<f32>(0.34), vec2<f32>(0.6), n);
+    return v * sh.y + vec2<f32>(sh.x);
+}
+
+fn lobed(n: f32, b: f32) -> f32 {
+    return n + 0.24 * b * smoothstep(0.34, 0.6, n);
 }
 
 fn density_low(pos: vec2<f32>) -> f32 {
@@ -161,32 +185,34 @@ fn density_low(pos: vec2<f32>) -> f32 {
     let h = pos.y * g.win.w / 60.0;
     let u = vec2<f32>((pos.x + g.params.w) / cell, pos.y / cell * 1.35);
     let sh = shape(h);
-    return fbm_low(u, cells) * sh.y + sh.x;
+    return lobed(fbm_low(u, cells), puffs(u * 3.6)) * sh.y + sh.x;
 }
 
 fn cloud_color(pos: vec2<f32>, d: vec2<f32>) -> vec3<f32> {
     let to_sun = g.sun.xy - pos;
     let dir = to_sun / max(length(to_sun), 8.0); // short near the sun: no pinch where the direction flips
-    // Two probes toward the sun: a near one for crisp puffs, a far one for the big self-shadow.
-    let d1 = density_low(pos + dir * 1.4);
-    let d2 = density_low(pos + dir * 3.6);
+    // Two probes toward the sun on the big shapes: how much cloud lies between this point and the light.
+    let d1 = density_low(pos + dir * 1.3);
+    let d2 = density_low(pos + dir * 3.4);
     let facing = d.y - 0.55 * d1 - 0.45 * d2;
     let h = pos.y * g.win.w / 60.0;
-    // Fine grain so the lit faces read as billows, not flat paint.
-    let grain = vnoise(pos / g.dims.x * 60.0, 1000000) - 0.5;
-    var s = 0.5 + facing * 4.2 + grain * 0.07;
-    s = s - (1.0 - smoothstep(0.02, 0.3, h)) * 0.25;   // dark flat-ish undersides near the horizon
+    var s = 0.5 + facing * 4.6;
+    s = s - (1.0 - smoothstep(0.02, 0.3, h)) * 0.28;   // dark flat undersides near the horizon
     s = clamp(s, 0.0, 1.0);
     let lit = g.cloud_lit.rgb;
     let shade = g.cloud_shade.rgb;
-    let mid = mix(shade, lit, 0.5);
-    // Soft three-stop ramp (painted, not hard bands).
-    var c = mix(shade, mid, smoothstep(0.08, 0.5, s));
-    c = mix(c, lit, smoothstep(0.42, 0.92, s));
-    // Thin edges that face the sun glow: the silver/golden lining of a backlit cloud.
-    let thin = 1.0 - smoothstep(0.0, 0.22, d.x);
-    let toward = clamp(0.35 + facing * 3.0, 0.0, 1.0);
-    c = c + g.sun_col.rgb * 0.28 * thin * toward * g.sun.z;
+    // A painted middle tone: the shade pulled toward the glow of the sky (pink at sunset).
+    let warmth = clamp(g.glow.a * 1.2, 0.0, 1.0);
+    let mid = mix(mix(shade, lit, 0.5), g.glow.rgb, 0.30 * warmth);
+    // Three tones with narrow, slightly soft steps (cel shading).
+    var c = shade;
+    c = mix(c, mid, smoothstep(0.30, 0.36, s));
+    c = mix(c, lit, smoothstep(0.62, 0.68, s));
+    c = c * (0.93 + 0.14 * s);                       // a little gradient inside each tone
+    // Thin edges facing the sun glow in the sun's colour.
+    let thin = 1.0 - smoothstep(0.0, 0.16, d.x);
+    let toward = clamp(0.30 + facing * 3.0, 0.0, 1.0);
+    c = c + mix(g.sun_col.rgb, g.glow.rgb, 0.3) * 0.34 * thin * toward * max(g.sun.z, 0.35 * (1.0 - g.params.y));
     return c;
 }
 
@@ -314,20 +340,31 @@ fn snow(pos: vec2<f32>, px: f32) -> f32 {
 
 // ---- sky ----------------------------------------------------------------------------
 
-fn stars(pos: vec2<f32>, px: f32) -> f32 {
-    let cell_size = 0.9;
+fn stars(pos: vec2<f32>, px: f32) -> vec3<f32> {
+    let cell_size = 0.8;
     let c = floor(pos / cell_size);
     let h = hashf(c + vec2<f32>(3.1, 7.7));
-    if (h < 0.86) { return 0.0; }
+    if (h < 0.80) { return vec3<f32>(0.0); }
     let jitter = vec2<f32>(hashf(c + vec2<f32>(11.0, 2.0)), hashf(c + vec2<f32>(5.0, 19.0)));
     let centre = (c + 0.15 + 0.7 * jitter) * cell_size;
-    let r = 0.05 + 0.06 * hashf(c + vec2<f32>(23.0, 31.0));
-    let d = distance(pos, centre);
-    let a = 1.0 - smoothstep(r * 0.5, r + px, d);
+    let size = hashf(c + vec2<f32>(23.0, 31.0));
+    let r = 0.045 + 0.06 * size + select(0.0, 0.05, size > 0.93);   // a few big ones
+    let dv = pos - centre;
+    let d = length(dv);
+    var a = 1.0 - smoothstep(r * 0.5, r + px, d);
+    // The big ones get a faint cross of light.
+    if (size > 0.93) {
+        let cross = max(1.0 - abs(dv.x) / (r * 0.35 + px), 0.0) * max(1.0 - abs(dv.y) / (r * 4.0), 0.0)
+            + max(1.0 - abs(dv.y) / (r * 0.35 + px), 0.0) * max(1.0 - abs(dv.x) / (r * 4.0), 0.0);
+        a = a + 0.5 * cross;
+    }
     var tw = 0.72 + 0.28 * sin(g.win.z * (1.2 + 2.0 * h) + h * 60.0);
     // High notes make some stars flash.
     tw = tw + g.audio.z * g.audio.w * 0.8 * step(0.55, fract(h * 91.7)) * (0.5 + 0.5 * sin(g.win.z * 3.0 + h * 40.0));
-    return a * tw * smoothstep(0.8, 6.0, pos.y);
+    // Blue-white, white, and the odd warm one.
+    let k = fract(h * 37.3);
+    let tint = mix(mix(vec3<f32>(0.7, 0.82, 1.0), vec3<f32>(1.0, 0.97, 0.9), smoothstep(0.3, 0.6, k)), vec3<f32>(1.0, 0.78, 0.6), smoothstep(0.85, 0.97, k));
+    return tint * a * tw * smoothstep(0.8, 6.0, pos.y);
 }
 
 fn moon_layer(pos: vec2<f32>, px: f32, base: vec3<f32>) -> vec3<f32> {
@@ -366,6 +403,9 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
     // Gradient: haze at the horizon, deep colour overhead.
     let t = pow(clamp(el / 80.0, 0.0, 1.0), 0.55);
     var col = mix(g.horizon.rgb, g.zenith.rgb, t);
+    // A violet-magenta band between the glowing horizon and the deep sky at dusk.
+    let mid_t = smoothstep(0.05, 0.45, t) * (1.0 - smoothstep(0.45, 0.95, t));
+    col = mix(col, mix(g.zenith.rgb, g.glow.rgb, 0.5), mid_t * 0.38 * clamp(g.glow.a, 0.0, 1.0));
 
     // Glow around the sun and along the horizon on the sun's side.
     let dsun = distance(pos, g.sun.xy);
@@ -379,7 +419,13 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
     // Stars, then the bodies, all behind the clouds.
     // (uniform branches: skip the work of whatever is not up)
     if (g.params.x > 0.001) {
-        col = col + vec3<f32>(0.85, 0.9, 1.0) * stars(pos, px) * g.params.x;
+        // A faint Milky Way: a slanted band of blue and violet haze with dust lanes.
+        let across = (pos.x * 0.55 - pos.y * 0.85) / g.dims.x * 3.0 - 0.25;
+        let band = exp(-across * across * 14.0);
+        let haze = vnoise(vec2<f32>(pos.x * 0.07, pos.y * 0.11), 100000) * 0.6 + vnoise(vec2<f32>(pos.x * 0.21 + 9.0, pos.y * 0.33), 100000) * 0.4;
+        let milky = band * smoothstep(0.25, 0.85, haze) * smoothstep(0.0, 8.0, pos.y);
+        col = col + mix(vec3<f32>(0.10, 0.18, 0.46), vec3<f32>(0.40, 0.22, 0.62), haze) * milky * 0.55 * g.params.x;
+        col = col + stars(pos, px) * g.params.x;
     }
     if (g.moon.z > 0.001) {
         col = moon_layer(pos, px, col);
@@ -425,6 +471,15 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
             if (inf.r > 0.99 && gl.a > 0.5) {
                 col = col + vec3<f32>(0.7, 0.78, 0.9) * splash(pos, px, inf.g) * (0.25 + 0.5 * inf.g);
             }
+        }
+        // The glow of the city rising into the sky above it (the blurred window light, sampled
+        // from below).
+        if (g.sun.w > 0.001 && gl.a < 0.5) {
+            var up = 0.0;
+            for (var k = 0; k < 4; k = k + 1) {
+                up = up + textureSampleLevel(lit, lit_s, i.uv + vec2<f32>((f32(k) - 1.5) * 0.035, 0.05 + 0.06 * f32(k)), 0, 1.0).a * (0.42 - 0.09 * f32(k));
+            }
+            col = col + vec3<f32>(1.0, 0.62, 0.34) * up * g.sun.w * 0.34;
         }
         // Window bloom (mip 1 of the lit texture).
         col = col + textureSampleLevel(lit, lit_s, i.uv, 0, 1.0).rgb * g.sun.w * (1.0 + 0.8 * g.audio.x * g.audio.w);

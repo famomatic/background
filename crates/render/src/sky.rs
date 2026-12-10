@@ -43,7 +43,7 @@ const MAX_MONITORS: usize = 16;
 /// Target width of one lattice cell of the cloud noise (cm).
 const CLOUD_CELL_CM: f32 = 34.0;
 /// Softness of cloud edges (density units).
-const CLOUD_EDGE_SOFTNESS: f32 = 0.06;
+const CLOUD_EDGE_SOFTNESS: f32 = 0.025;
 
 fn rgb4(c: Rgb, w: f32) -> [f32; 4] {
     [c.r, c.g, c.b, w]

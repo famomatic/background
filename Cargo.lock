@@ -1174,6 +1174,7 @@ dependencies = [
  "chrono",
  "hillview-core",
  "hillview-worldgen",
+ "naga 30.0.2",
  "pollster 0.4.0",
  "wgpu 31.0.1",
 ]

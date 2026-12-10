@@ -167,6 +167,21 @@ fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     let em = textureLoad(g_emis, p, 0).rg;
 
     var base = albedo(kind, variant);
+    // Near grass: light and dark blades, and a scatter of small flowers (3 px blocks at 1080p).
+    if ((kind == 11u || kind == 2u) && depth > 0.5) {
+        let near = smoothstep(0.5, 0.9, depth);
+        let sc = max(1.0, f32(dims.y) / 1080.0);
+        let q = vec2<f32>(p) / sc;
+        let blade = vn(vec2<f32>(q.x * 0.9, q.y * 0.28)) * 0.6 + vn(vec2<f32>(q.x * 2.3, q.y * 0.7)) * 0.4;
+        base = base * (0.84 + 0.34 * mix(0.5, blade, near));
+        let blk = vec2<i32>(floor(q / 3.0));
+        if (hash_i(blk) > 0.9975 - 0.004 * near) {
+            let k = hash_i(blk + vec2<i32>(7, 13));
+            var flower = vec3<f32>(0.9, 0.82, 1.0);
+            if (k < 0.4) { flower = vec3<f32>(1.0, 0.6, 0.78); } else if (k < 0.7) { flower = vec3<f32>(1.0, 0.9, 0.5); }
+            base = mix(base, flower, 0.9);
+        }
+    }
     // Panes: glass reflecting the sky, a little darker than the wall.
     if (kind == 3u && em.x > 0.5) {
         base = mix(base * 0.62, L.sky.rgb * 0.85, 0.55);
@@ -202,6 +217,9 @@ fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     // Water takes the sky's colour near the horizon and is darker nearby.
     if (kind == 5u) {
         col = mix(col, L.sky.rgb, 0.35);
+        // Long horizontal glints on the water, brighter toward the horizon.
+        let sh = vn(vec2<f32>(f32(p.x) / f32(dims.y) * 4.0, f32(p.y) / f32(dims.y) * 90.0));
+        col = col + L.key.rgb * 0.18 * smoothstep(0.62, 0.8, sh) * (0.35 + 0.65 * (1.0 - depth)) * (1.0 - L.dir.w);
     }
 
     // Atmospheric perspective: far things sink into the haze and lose saturation.
@@ -320,5 +338,17 @@ fn fs_glow(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
     let g = max(near / wn - vec3<f32>(0.10), vec3<f32>(0.0)) * 0.65;
-    return vec4<f32>(min(g, vec3<f32>(0.85)), 1.0);
+    // Alpha: a wide, smooth average of the light (stride 6, 5x5 taps), for the glow of the city
+    // that rises into the sky; the colour of it is chosen in the sky pass.
+    var wide = 0.0;
+    var ww = 0.0;
+    for (var y = -2; y <= 2; y = y + 1) {
+        for (var x = -2; x <= 2; x = x + 1) {
+            let w = exp(-f32(x * x + y * y) * 0.2);
+            ww = ww + w;
+            let e = window_emit(c + vec2<i32>(x, y) * 6, dims);
+            wide = wide + dot(e, vec3<f32>(0.33)) * w;
+        }
+    }
+    return vec4<f32>(min(g, vec3<f32>(0.85)), clamp(wide / ww * 2.2, 0.0, 1.0));
 }
