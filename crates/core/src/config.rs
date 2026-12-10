@@ -24,6 +24,20 @@ impl Default for Location {
     }
 }
 
+/// `[api]`: a read-only frame server on 127.0.0.1 for other programs that want to see the
+/// wallpaper (a window manager drawing glass over it). Nothing is rendered for it until someone asks.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Api {
+    pub enabled: bool,
+    pub port: u16,
+}
+impl Default for Api {
+    fn default() -> Self {
+        Self { enabled: true, port: 47931 }
+    }
+}
+
 /// `[weather]` (PLAN §18.3). Off by default: nothing leaves the machine unless enabled.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
@@ -175,6 +189,7 @@ pub struct MonitorCfg {
 pub struct Config {
     pub location: Location,
     pub weather: Weather,
+    pub api: Api,
     pub scene: Scene,
     pub display: Display,
     pub audio: Audio,

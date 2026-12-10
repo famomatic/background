@@ -77,3 +77,11 @@ it stops after `--seconds` (0 = until killed).
 
 Counters are noisy (idle GPU clocks inflate the percentage); frames are only drawn when something visible moves.
 Clouds are sprites baked on the CPU at start-up (about a second) and lit by the shader, so they cost little per frame.
+
+## Frame API for other programs (127.0.0.1 only)
+
+`[api] enabled = true` (default), `port = 47931`. Nothing is rendered until someone asks.
+
+- `GET /info`: JSON, `version`, `preview_width`, `keep_alive_seconds`, and per monitor `index`, `x`, `y`, `width`, `height`, `scale`, `primary`, `preview {width, height}`, `frame` (counter), `rendering`.
+- `GET /frame/{n}.jpg`: the latest frame of monitor `n` (same order as `/info`; the primary monitor is 0), 480 px wide, JPEG quality 80, with `ETag` (`If-None-Match` answers 304) and `Cache-Control: no-store`; also `X-Frame-Number`. A request marks the monitor as wanted for 5 seconds: small frames (about 10 per second) are rendered only while requests keep coming, then it stops. The first request waits up to 2 s for a frame (503 + `Retry-After` if none).
+- Requests whose `Host` is not `127.0.0.1:port` or `localhost:port` get 403. Frames are served even while the wallpaper is paused or covered by a full-screen window.

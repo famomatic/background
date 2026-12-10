@@ -1,7 +1,7 @@
 //! P0 spike: one wgpu window per monitor, parented to the desktop layer.
 //! Draws the sky; each window shows its own monitor's part of the shared sky space.
 
-use crate::{cli::Args, common};
+use crate::{cli::Args, common, frameapi};
 use hillview_platform::win::{embed, system, tray};
 use hillview_platform::RectI;
 use std::path::PathBuf;
@@ -22,12 +22,21 @@ use winit::{
     window::{Window, WindowId},
 };
 
+/// What it takes to render one monitor at preview size.
+struct Preview {
+    renderer: common::Renderer,
+    off: hillview_render::offscreen::Offscreen,
+    size: (u32, u32),
+}
+
 struct Mon {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     pass: common::Renderer,
     gpu: Arc<Gpu>,
+    /// Small offscreen renderer for the frame API, made when someone first asks.
+    preview: Option<Preview>,
     /// Consecutive frames the surface was unusable (lost/outdated): a few are normal, many mean
     /// the swapchain is gone.
     bad_frames: u32,
@@ -39,6 +48,9 @@ struct App {
     /// 0 none, 1 rain, 2 snow: falling things need a steadier frame rate.
     fx_kind: u8,
     tray: Option<tray::Tray>,
+    /// The frame server (`[api]`), and when the next preview frame is due while someone is asking.
+    api: Option<frameapi::Api>,
+    next_preview: Instant,
     /// The settings window (its own process), if one is open.
     settings_proc: Option<std::process::Child>,
     /// Paused from the tray.
@@ -81,9 +93,25 @@ pub fn run(args: Args) -> Result<(), String> {
         eprintln!("{n}");
     }
     let time = common::time_source_at(&mut cfg, args.at.as_deref())?;
+    let api = if cfg.api.enabled {
+        match frameapi::Api::start(cfg.api.port, event_loop.create_proxy()) {
+            Ok(a) => {
+                eprintln!("frame api: http://127.0.0.1:{}/info", cfg.api.port);
+                Some(a)
+            }
+            Err(e) => {
+                eprintln!("frame api: cannot start ({e})");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let cfg_seen = cfg_path.as_deref().and_then(common::mtime);
     let mut app = App {
         tray: None,
+        api,
+        next_preview: Instant::now(),
         settings_proc: None,
         paused: false,
         covered: Vec::new(),
@@ -169,9 +197,26 @@ impl App {
             ));
             surface.configure(&gpu.device, &config);
             let pass = common::Renderer::new(gpu.clone(), config.format, self.args.shader_dir.as_deref())?;
-            self.mons.push(Mon { window, surface, config, pass, gpu, bad_frames: 0 });
+            self.mons.push(Mon { window, surface, config, pass, gpu, preview: None, bad_frames: 0 });
         }
         self.space = Some(common::sky_space(&self.cfg, &cm));
+        if let Some(api) = &self.api {
+            api.set_monitors(
+                embed::monitor_rects()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (r, primary))| frameapi::MonInfo {
+                        index: i,
+                        x: r.left,
+                        y: r.top,
+                        width: r.width() as u32,
+                        height: r.height() as u32,
+                        scale: embed::monitor_scale(r),
+                        primary,
+                    })
+                    .collect(),
+            );
+        }
         Ok(())
     }
 
@@ -275,18 +320,57 @@ impl App {
         }
     }
 
-    fn draw(&mut self) {
-        if self.paused {
-            return;
-        }
-        let Some(space) = &self.space else { return };
+    /// The sky and weather for this moment (also updates what decides the frame rate).
+    fn make_frame(&mut self) -> Option<(SkyFrame, f32)> {
+        let space = self.space.as_ref()?;
         let real = self.started.elapsed().as_secs_f64();
-        let t = real as f32;
         let mut frame = SkyFrame::compute(space, &self.cfg, self.time.now(), real);
         frame.apply_weather(&self.weather.current(self.time.is_real_time()), real, self.cfg.scene.view_azimuth);
         self.fx_kind = frame.fx.kind;
         frame.apply_audio(&self.audio.levels(real), &self.cfg.audio);
         self.audio_busy = frame.audio[3] > 0.0 && frame.audio[..3].iter().any(|l| *l > 0.03);
+        Some((frame, real as f32))
+    }
+
+    /// Frames for the frame API: only for monitors someone asked for in the last few seconds.
+    fn render_previews(&mut self) {
+        let Some(api) = self.api.clone() else { return };
+        let wanted = api.wanted();
+        if wanted.is_empty() {
+            return;
+        }
+        let Some((frame, t)) = self.make_frame() else { return };
+        let Some(space) = self.space.as_ref() else { return };
+        for n in wanted {
+            let (Some(m), Some(rect)) = (self.mons.get_mut(n), self.rects_sig.get(n)) else { continue };
+            let (pw, ph) = frameapi::MonInfo { index: n, x: 0, y: 0, width: rect.width() as u32, height: rect.height() as u32, scale: 1.0, primary: false }.preview_size();
+            if m.preview.as_ref().is_none_or(|p| p.size != (pw, ph)) {
+                match common::Renderer::new(m.gpu.clone(), hillview_render::offscreen::FORMAT, self.args.shader_dir.as_deref()) {
+                    Ok(renderer) => {
+                        m.preview = Some(Preview { renderer, off: hillview_render::offscreen::Offscreen::new(&m.gpu, (pw, ph)), size: (pw, ph) });
+                    }
+                    Err(e) => {
+                        eprintln!("frame api: preview renderer: {e}");
+                        continue;
+                    }
+                }
+            }
+            let Some(p) = m.preview.as_mut() else { continue };
+            let whole = RectF { x: 0.0, y: 0.0, w: pw as f32, h: ph as f32 };
+            p.renderer.draw(&p.off.view, (pw, ph), &[whole], &space.monitors[n..=n], n, &self.cfg, &frame, t);
+            match p.off.read_rgba(&m.gpu).and_then(|rgba| frameapi::encode_jpeg(&rgba, pw, ph)) {
+                Ok(jpeg) => api.publish(n, jpeg),
+                Err(e) => eprintln!("frame api: {e}"),
+            }
+        }
+    }
+
+    fn draw(&mut self) {
+        if self.paused {
+            return;
+        }
+        let Some((frame, t)) = self.make_frame() else { return };
+        let Some(space) = self.space.as_ref() else { return };
         for (i, m) in self.mons.iter_mut().enumerate() {
             if self.covered.get(i).copied().unwrap_or(false) {
                 continue;
@@ -314,6 +398,9 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    /// The frame API wakes the loop when a request needs a frame.
+    fn user_event(&mut self, _el: &ActiveEventLoop, _event: ()) {}
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if !self.mons.is_empty() {
             return;
@@ -351,13 +438,20 @@ impl ApplicationHandler for App {
             self.last_poll = now;
             self.poll(el);
         }
+        // Frames for the frame API (they ignore pause and full-screen windows: someone asked).
+        let asking = self.api.as_ref().is_some_and(|a| !a.wanted().is_empty());
+        if asking && now >= self.next_preview {
+            self.render_previews();
+            self.next_preview = Instant::now() + Duration::from_millis(100);
+        }
+        let preview_due = if asking { Some(self.next_preview) } else { None };
         // Nothing to draw (paused, or every monitor is covered): just look again in a second.
         let visible = !self.paused
             && !self.mons.is_empty()
             && (self.covered.is_empty() || self.covered.iter().take(self.mons.len()).any(|c| !*c));
         if !visible {
             self.next_frame = now + Duration::from_millis(1000);
-            el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+            el.set_control_flow(ControlFlow::WaitUntil(preview_due.map_or(self.next_frame, |p| p.min(self.next_frame))));
             return;
         }
         // Redraw at the configured rate, not as fast as the display refreshes (a wallpaper must stay cheap).
@@ -380,6 +474,6 @@ impl ApplicationHandler for App {
             let interval = Duration::from_secs_f64((1.0 / fps.max(1) as f64).max(by_motion.min(by_fx)));
             self.next_frame = (self.next_frame + interval).max(now);
         }
-        el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+        el.set_control_flow(ControlFlow::WaitUntil(preview_due.map_or(self.next_frame, |p| p.min(self.next_frame))));
     }
 }

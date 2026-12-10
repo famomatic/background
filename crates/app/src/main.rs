@@ -1,6 +1,8 @@
 mod audio;
 mod cli;
 mod common;
+#[cfg(windows)]
+mod frameapi;
 mod live;
 #[cfg(windows)]
 mod desktop;
