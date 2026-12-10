@@ -342,11 +342,12 @@ fn fs_glow(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // that rises into the sky; the colour of it is chosen in the sky pass.
     var wide = 0.0;
     var ww = 0.0;
-    for (var y = -2; y <= 2; y = y + 1) {
-        for (var x = -2; x <= 2; x = x + 1) {
-            let w = exp(-f32(x * x + y * y) * 0.2);
+    // Dense taps (every 5 px, 9x9) so the window pattern averages out instead of aliasing.
+    for (var y = -4; y <= 4; y = y + 1) {
+        for (var x = -4; x <= 4; x = x + 1) {
+            let w = exp(-f32(x * x + y * y) * 0.09);
             ww = ww + w;
-            let e = window_emit(c + vec2<i32>(x, y) * 6, dims);
+            let e = window_emit(c + vec2<i32>(x, y) * 5, dims);
             wide = wide + dot(e, vec3<f32>(0.33)) * w;
         }
     }

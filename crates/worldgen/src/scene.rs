@@ -7,7 +7,7 @@ use crate::noise::{fbm, smoothstep};
 use crate::rng::Rng;
 use crate::{kind, District, Edge, GroundScene, SceneParams};
 
-const ROWS: usize = 11;
+const ROWS: usize = 15;
 
 pub fn generate(p: &SceneParams) -> GroundScene {
     let mut g = Gen::new(*p);
@@ -50,7 +50,7 @@ impl Gen {
         let ae = a.min(1.9);
         let anchor_x = p.anchor.clamp(0.05, 0.95) * a;
         let (centre, sigma, height_scale, house_bias) = match p.district {
-            District::Downtown => (0.5, 0.30, 1.0, 0.0),
+            District::Downtown => (0.5, 0.46, 1.0, 0.0),
             District::Harbor => (0.58, 0.24, 0.65, 0.15),
             District::Residential => (0.40, 0.45, 0.32, 0.55),
         };
@@ -219,45 +219,57 @@ impl Gen {
         let (a, hy) = (self.aspect, self.hy);
         let mut rng = self.rng(11);
         let mut lamp_rng = self.rng(12);
+        let _ = a;
         // Landmark towers: a few tall, narrow, near the centre, in the middle rows.
-        let towers: Vec<(f32, usize)> = (0..3)
-            .map(|i| (self.centre + (rng.f() - 0.5) * 0.22 * self.ae + (i as f32 - 1.0) * 0.05 * self.ae, 4 + rng.int(4) as usize))
+        let towers: Vec<(f32, usize)> = (0..4)
+            .map(|i| (self.centre + (rng.f() - 0.5) * 0.30 * self.ae + (i as f32 - 1.5) * 0.06 * self.ae, 5 + rng.int(6) as usize))
             .collect();
         for row in 0..ROWS {
             let t = row as f32 / (ROWS - 1) as f32;
-            let y_base = hy + 0.012 + t.powf(1.5) * 0.15;
+            let y_base = hy + 0.010 + t.powf(1.5) * 0.17;
             let s = 0.20 + 0.80 * t.powf(1.3);
             let depth = 0.12 + 0.68 * t;
             let mut x = self.city_x0 + rng.f() * 0.02;
             while x < self.city_x1 {
-                let w = s * rng.range(0.032, 0.072);
-                let gap = s * rng.range(0.002, 0.013);
+                // Towers are narrow slabs, blocks wider, houses low.
+                let slab = rng.f() < 0.55;
+                let w = s * if slab { rng.range(0.020, 0.044) } else { rng.range(0.040, 0.085) };
+                let gap = s * rng.range(-0.004, 0.008);
                 let xc = x + w * 0.5;
                 // The oblique side face adds 0.3 w on the inner side; keep the whole footprint on land.
                 if xc + w * 0.9 > self.city_x1 || xc - w * 0.9 < self.city_x0 {
-                    x += w + gap;
+                    x += w + gap.max(0.0);
                     continue;
                 }
                 let dens = self.density(xc);
                 let edge_fade = smoothstep(self.city_x0, self.city_x0 + 0.10 * self.ae, xc).min(smoothstep(self.city_x1, self.city_x1 - 0.10 * self.ae, xc));
                 // Beyond about a screen and a half from the centre it is open country (a panorama).
                 let country = 1.0 - smoothstep(0.7 * self.ae, 1.3 * self.ae, (xc - self.centre).abs());
-                let present = rng.f() < (0.35 + 0.65 * (0.3 + 0.7 * dens) * (0.5 + 0.5 * edge_fade)) * country.max(0.0);
+                let present = rng.f() < (0.50 + 0.50 * (0.3 + 0.7 * dens) * (0.5 + 0.5 * edge_fade)) * country.max(0.0);
                 if present {
-                    let house = rng.f() < (0.12 + self.house_bias) * (1.2 - dens);
-                    if house {
+                    // How "downtown" this spot is; the far rows get a boost so a skyline of towers
+                    // shows beyond the near blocks.
+                    let tall = (dens.powf(1.3) + 0.30 * (1.0 - t)).min(1.2);
+                    let roll = rng.f();
+                    let house_p = (0.10 + self.house_bias) * (1.2 - dens);
+                    if roll < house_p {
                         self.house(&mut rng, xc, y_base, w * 1.3, s, depth, t);
                     } else {
-                        let boost = rng.range(0.04, 0.20) * self.height_scale;
-                        let mut h = s * (0.022 + dens.powf(1.4) * boost) * (0.6 + 0.4 * edge_fade);
+                        let mut h = if slab {
+                            s * (0.05 + 0.40 * tall * tall * rng.range(0.35, 1.0)) * self.height_scale.max(0.5)
+                        } else {
+                            s * (0.03 + 0.12 * tall * rng.range(0.3, 1.0)) * self.height_scale.max(0.5)
+                        };
+                        let mut landmark = false;
                         for &(tx, trow) in &towers {
-                            if trow == row && (tx - xc).abs() < w * 0.8 {
-                                h = s * rng.range(0.30, 0.42) * self.height_scale.max(0.6);
+                            if trow == row && (tx - xc).abs() < w * 0.9 {
+                                h = s * rng.range(0.50, 0.70) * self.height_scale.max(0.7);
+                                landmark = true;
                             }
                         }
                         // Never poke above the top of the screen.
-                        h = h.min(y_base - 0.10);
-                        self.building(&mut rng, xc, y_base, w, h, s, depth, t);
+                        h = h.min(y_base - 0.08);
+                        self.skyscraper(&mut rng, xc, y_base, w, h, s, depth, t, landmark);
                     }
                 }
                 x += w + gap;
@@ -266,48 +278,113 @@ impl Gen {
         }
     }
 
+    /// One box with an oblique side: front face, side face toward the middle of the picture and a
+    /// roof. Returns the y of the roof's front edge.
     #[allow(clippy::too_many_arguments)]
-    fn building(&mut self, rng: &mut Rng, xc: f32, y: f32, w: f32, h: f32, s: f32, depth: f32, t: f32) {
-        self.buildings += 1;
+    fn block(&mut self, rng: &mut Rng, xc: f32, y: f32, w: f32, h: f32, s: f32, depth: f32, variant: u32, seed: f32, windows: bool) -> f32 {
         let top = y - h;
-        self.tallest_top = self.tallest_top.min(top);
-        // The side that faces the middle of the picture is the one we see.
         let side = if xc < self.anchor_x { 1.0f32 } else { -1.0 };
         let (dx, dy) = (side * w * 0.30, w * 0.12);
         let xe = xc + side * w * 0.5;
         let (xl, xr) = (xc - w * 0.5, xc + w * 0.5);
-        let variant = rng.int(6);
-        let seed = rng.f() * 1000.0;
-        let cols = (w / (0.0125 * s)).round().max(1.0);
-        let rows = (h / (0.0165 * s)).round().max(1.0);
+        let cols = (w / (0.0105 * s)).round().max(1.0);
+        let rows = (h / (0.0150 * s)).round().max(1.0);
         let d = [depth; 4];
-        // Roof, side, front: later faces overlap earlier ones.
+        let on = if windows { 1.0 } else { 0.0 };
         self.mesh.quad(
             [[xl, top], [xr, top], [xr + dx, top - dy], [xl + dx, top - dy]],
             d,
             Attr::flat(mat(kind::ROOF, rng.int(4)), [0.0, 1.0]),
         );
-        let win_side = [(w * 0.3 / (0.0125 * s)).round().max(1.0), rows, seed + 1.0, 1.0];
         self.mesh.quad(
             [[xe, top], [xe + dx, top - dy], [xe + dx, y - dy], [xe, y]],
             d,
-            Attr { material: mat(kind::WALL, variant), normal: [side, 0.0], win: win_side },
+            Attr { material: mat(kind::WALL, variant), normal: [side, 0.0], win: [(w * 0.3 / (0.0105 * s)).round().max(1.0), rows, seed + 1.0, on] },
         );
         self.mesh.quad(
             [[xl, top], [xr, top], [xr, y], [xl, y]],
             d,
-            Attr { material: mat(kind::WALL, variant), normal: [0.0, 0.0], win: [cols, rows, seed, 1.0] },
+            Attr { material: mat(kind::WALL, variant), normal: [0.0, 0.0], win: [cols, rows, seed, on] },
         );
-        // Tall towers get an antenna.
-        if h > 0.20 * s && t > 0.2 {
-            let ax = xc + dx * 0.5;
+        top
+    }
+
+    /// A building of one of several shapes: slab, stepped tower, spire, twin, slanted top.
+    #[allow(clippy::too_many_arguments)]
+    fn skyscraper(&mut self, rng: &mut Rng, xc: f32, y: f32, w: f32, h: f32, s: f32, depth: f32, t: f32, landmark: bool) {
+        self.buildings += 1;
+        let variant = rng.int(6);
+        let seed = rng.f() * 1000.0;
+        let style = if landmark { 1 + rng.int(2) } else if h > 0.16 * s { rng.int(5) } else { 0 };
+        let top;
+        match style {
+            // Stepped: the tower narrows in two setbacks.
+            1 => {
+                let (h1, h2) = (h * 0.58, h * 0.28);
+                self.block(rng, xc, y, w, h1, s, depth, variant, seed, true);
+                self.block(rng, xc, y - h1, w * 0.76, h2, s, depth, variant, seed + 3.0, true);
+                top = self.block(rng, xc, y - h1 - h2, w * 0.52, h - h1 - h2, s, depth, variant, seed + 7.0, true);
+            }
+            // Spire: a plain tower with a tapered glass cap and an antenna.
+            2 => {
+                let hb = h * 0.86;
+                let t0 = self.block(rng, xc, y, w, hb, s, depth, variant, seed, true);
+                let side = if xc < self.anchor_x { 1.0f32 } else { -1.0 };
+                let (dx, dy) = (side * w * 0.30, w * 0.12);
+                let cap = h - hb;
+                let cx = xc + dx * 0.5;
+                self.mesh.tri(
+                    [[xc - w * 0.5, t0], [xc + w * 0.5, t0], [cx, t0 - dy - cap * 1.1]],
+                    depth,
+                    Attr::flat(mat(kind::WALL, variant), [0.0, 0.35]),
+                );
+                top = t0 - cap * 1.1;
+            }
+            // Twin: two slabs of different height side by side.
+            3 => {
+                let (w1, w2) = (w * 0.56, w * 0.44);
+                let (ha, hb) = (h * rng.range(0.7, 1.0), h * rng.range(0.45, 0.8));
+                let ta = self.block(rng, xc - w * 0.22, y, w1, ha, s, depth, variant, seed, true);
+                let tb = self.block(rng, xc + w * 0.28, y, w2, hb, s, depth, variant, seed + 5.0, true);
+                top = ta.min(tb);
+            }
+            // Slanted top: the front edge is cut at an angle.
+            4 => {
+                let t0 = self.block(rng, xc, y, w, h * 0.9, s, depth, variant, seed, true);
+                let cut = w * rng.range(0.25, 0.55) * if rng.f() < 0.5 { 1.0 } else { -1.0 };
+                let (xl, xr) = (xc - w * 0.5, xc + w * 0.5);
+                let (ya, yb) = if cut > 0.0 { (t0 - cut * 0.9, t0) } else { (t0, t0 + cut * 0.9) };
+                self.mesh.quad(
+                    [[xl, ya], [xr, yb], [xr, t0], [xl, t0]],
+                    [depth; 4],
+                    Attr { material: mat(kind::WALL, variant), normal: [0.0, 0.0], win: [(w / (0.0105 * s)).round().max(1.0), 2.0, seed, 1.0] },
+                );
+                top = ya.min(yb);
+            }
+            // A plain slab.
+            _ => {
+                top = self.block(rng, xc, y, w, h, s, depth, variant, seed, true);
+            }
+        }
+        // Rooftop clutter on bigger buildings: machinery boxes.
+        if h > 0.10 * s && style != 2 && rng.f() < 0.6 {
+            let bw = w * rng.range(0.18, 0.32);
+            let bx = xc + (rng.f() - 0.5) * w * 0.5;
+            let (bh, bv) = (bw * rng.range(0.5, 1.0), rng.int(6));
+            self.block(rng, bx, top - w * 0.12, bw, bh, s, depth, bv, seed + 11.0, false);
+        }
+        // A mast on tall ones.
+        if h > 0.20 * s && t > 0.1 && style != 3 {
+            let ax = xc + if xc < self.anchor_x { w * 0.15 } else { -w * 0.15 };
+            let mh = h * rng.range(0.10, 0.22);
             self.mesh.quad(
-                [[ax - w * 0.03, top - dy - h * 0.16], [ax + w * 0.03, top - dy - h * 0.16], [ax + w * 0.03, top - dy], [ax - w * 0.03, top - dy]],
-                d,
+                [[ax - w * 0.025, top - w * 0.12 - mh], [ax + w * 0.025, top - w * 0.12 - mh], [ax + w * 0.025, top - w * 0.12], [ax - w * 0.025, top - w * 0.12]],
+                [depth; 4],
                 Attr::flat(mat(kind::STEEL, 2), [0.0, 0.0]),
             );
-            self.tallest_top = self.tallest_top.min(top - dy - h * 0.16);
+            self.tallest_top = self.tallest_top.min(top - w * 0.12 - mh);
         }
+        self.tallest_top = self.tallest_top.min(top);
     }
 
     #[allow(clippy::too_many_arguments)]
