@@ -222,12 +222,14 @@ fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     col = mix(col, vec3<f32>(luma), fog * 0.35);
     col = mix(col, L.haze.rgb, fog);
     // Outline: a thin dark line where a nearer surface meets something farther or different.
+    // Outlines keep the same share of the screen height on every monitor (2 px at 4K).
+    let ow = max(1, i32(round(f32(dims.y) / 1100.0)));
     var edge = false;
     var sky_side = false;
     let sun2 = normalize(vec2<f32>(L.dir.x, -L.dir.y) + vec2<f32>(1e-4, 0.0));
     let off = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1));
     for (var k = 0; k < 4; k = k + 1) {
-        let q = p + off[k];
+        let q = p + off[k] * ow;
         let mq = load_mat(q, dims);
         if (mq == 0u) {
             edge = true;

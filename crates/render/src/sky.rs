@@ -59,7 +59,7 @@ struct CloudTarget {
 /// Clouds are drawn at this fraction of the width and height.
 const CLOUD_SCALE: f32 = 0.75;
 /// How far the clouds may drift before the layer is redrawn (cm); other inputs use `CLOUD_EPS`.
-const CLOUD_WIND_STEP: f32 = 0.10;
+const CLOUD_WIND_STEP: f32 = 0.15;
 const CLOUD_EPS: f32 = 0.01;
 
 pub struct SkyPass {

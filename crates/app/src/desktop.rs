@@ -333,7 +333,9 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::RedrawRequested => self.draw(),
+            // Drawing happens once per tick in `about_to_wait` (all monitors together): a redraw
+            // request per window used to draw every monitor once per window.
+            WindowEvent::RedrawRequested => {}
             _ => {}
         }
     }
@@ -360,17 +362,13 @@ impl ApplicationHandler for App {
         }
         // Redraw at the configured rate, not as fast as the display refreshes (a wallpaper must stay cheap).
         if now >= self.next_frame {
-            for (i, m) in self.mons.iter().enumerate() {
-                if !self.covered.get(i).copied().unwrap_or(false) {
-                    m.window.request_redraw();
-                }
-            }
+            self.draw();
             // Clouds are the fastest thing on screen: draw (and present, which is the costly part
             // across GPUs) only when they have moved about one screen pixel; stars twinkle at
             // >= 8 fps, so never slower than that.
             let fastest = (self.cfg.scene.wind.abs() as f64 * hillview_core::sky::WIND_CM_PER_SEC).max(1e-6);
             let by_motion = (self.min_cm_per_px as f64 / fastest).min(0.125);
-            let (rain, snow, music) = if self.cross_gpu { (14.0, 10.0, 14.0) } else { (24.0, 15.0, 20.0) };
+            let (rain, snow, music) = if self.cross_gpu { (14.0, 10.0, 14.0) } else { (16.0, 12.0, 16.0) };
             // On battery: no extra frame rate for rain or music.
             let by_fx = if self.on_battery { f64::MAX } else { match self.fx_kind {
                 1 => 1.0 / rain,

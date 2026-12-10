@@ -61,13 +61,20 @@ fn pcg(v: u32) -> u32 {
     return (w >> 22u) ^ w;
 }
 
+// A cheap hash (one multiply-xorshift round), 0..1: everything evaluated per pixel uses it.
+fn hf(a: i32, b: i32) -> f32 {
+    var h = u32(a) * 0x27d4eb2du ^ u32(b) * 0x165667b1u;
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = h ^ (h >> 12u);
+    return f32(h & 0xffffu) / 65535.0;
+}
+
 fn hash2(p: vec2<i32>) -> f32 {
-    let h = pcg(u32(p.x) * 1664525u + pcg(u32(p.y) + 1013904223u));
-    return f32(h) / 4294967295.0;
+    return hf(p.x, p.y);
 }
 
 fn hashf(p: vec2<f32>) -> f32 {
-    return hash2(vec2<i32>(i32(floor(p.x)), i32(floor(p.y))));
+    return hf(i32(floor(p.x)), i32(floor(p.y)));
 }
 
 // Value noise that repeats every `n` cells in x, so the cloud field wraps around the sky.
@@ -84,47 +91,86 @@ fn vnoise(p: vec2<f32>, n: i32) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-fn fbm(p0: vec2<f32>, n0: i32) -> f32 {
+// Fractal noise: x = all six octaves, y = only the first three (the big shapes), both 0..1. The
+// light probes of the cloud shading use the big shapes only, so they cost half as much.
+fn fbm(p0: vec2<f32>, n0: i32) -> vec2<f32> {
     var p = p0;
     var n = n0;
     var amp = 0.5;
     var sum = 0.0;
     var norm = 0.0;
+    var low = 0.0;
+    var low_norm = 0.0;
     for (var k = 0; k < 6; k = k + 1) {
-        sum = sum + amp * vnoise(p + vec2<f32>(0.0, 17.0 * f32(k)), n);
+        let v = amp * vnoise(p + vec2<f32>(0.0, 17.0 * f32(k)), n);
+        sum = sum + v;
+        norm = norm + amp;
+        if (k < 3) {
+            low = low + v;
+            low_norm = low_norm + amp;
+        }
+        p = p * 2.0;
+        n = n * 2;
+        amp = amp * 0.5;
+    }
+    return vec2<f32>(sum / norm, low / low_norm);
+}
+
+// Same octave sum, big shapes only.
+fn fbm_low(p0: vec2<f32>, n0: i32) -> f32 {
+    var p = p0;
+    var n = n0;
+    var amp = 0.5;
+    var low = 0.0;
+    var norm = 0.0;
+    for (var k = 0; k < 3; k = k + 1) {
+        low = low + amp * vnoise(p + vec2<f32>(0.0, 17.0 * f32(k)), n);
         norm = norm + amp;
         p = p * 2.0;
         n = n * 2;
         amp = amp * 0.5;
     }
-    return sum / norm;
+    return low / norm;
 }
 
 // ---- clouds -------------------------------------------------------------------------
 
 // Cloud density at a sky position (cm). > 0 is cloud.
-fn density(pos: vec2<f32>) -> f32 {
-    let width = g.dims.x;
+fn shape(h: f32) -> vec2<f32> {
+    // Cumulus: a flat base, then billowing tops that thin out with height.
+    let base = smoothstep(0.10, 0.16, h);
+    let top = 1.0 - smoothstep(0.25, 1.35, h);
+    return vec2<f32>(0.55 * base * top - (0.95 - 0.55 * g.params.z), 1.15);
+}
+
+// x: cloud density at a sky position (cm), > 0 is cloud; y: the same from the big shapes only.
+fn density(pos: vec2<f32>) -> vec2<f32> {
     let cells = i32(g.dims.y);
-    let cell = width / g.dims.y;                       // cm per lattice cell
+    let cell = g.dims.x / g.dims.y;                    // cm per lattice cell
     let h = pos.y * g.win.w / 60.0;                    // 0 at the horizon, 1 at the top of the horizon monitor
     // Stretch the field sideways: towers are narrower than they are wide.
     let u = vec2<f32>((pos.x + g.params.w) / cell, pos.y / cell * 1.35);
     let n = fbm(u, cells);
-    // Cumulus: a flat base, then billowing tops that thin out with height.
-    let base = smoothstep(0.10, 0.16, h);
-    let top = 1.0 - smoothstep(0.25, 1.35, h);
-    let thr = 0.95 - 0.55 * g.params.z;
-    return n * 1.15 + 0.55 * base * top - thr;
+    let sh = shape(h);
+    return n * sh.y + vec2<f32>(sh.x);
 }
 
-fn cloud_color(pos: vec2<f32>, d: f32) -> vec3<f32> {
+fn density_low(pos: vec2<f32>) -> f32 {
+    let cells = i32(g.dims.y);
+    let cell = g.dims.x / g.dims.y;
+    let h = pos.y * g.win.w / 60.0;
+    let u = vec2<f32>((pos.x + g.params.w) / cell, pos.y / cell * 1.35);
+    let sh = shape(h);
+    return fbm_low(u, cells) * sh.y + sh.x;
+}
+
+fn cloud_color(pos: vec2<f32>, d: vec2<f32>) -> vec3<f32> {
     let to_sun = g.sun.xy - pos;
     let dir = to_sun / max(length(to_sun), 8.0); // short near the sun: no pinch where the direction flips
     // Two probes toward the sun: a near one for crisp puffs, a far one for the big self-shadow.
-    let d1 = density(pos + dir * 1.4);
-    let d2 = density(pos + dir * 3.6);
-    let facing = d - 0.55 * d1 - 0.45 * d2;
+    let d1 = density_low(pos + dir * 1.4);
+    let d2 = density_low(pos + dir * 3.6);
+    let facing = d.y - 0.55 * d1 - 0.45 * d2;
     let h = pos.y * g.win.w / 60.0;
     // Fine grain so the lit faces read as billows, not flat paint.
     let grain = vnoise(pos / g.dims.x * 60.0, 1000000) - 0.5;
@@ -138,7 +184,7 @@ fn cloud_color(pos: vec2<f32>, d: f32) -> vec3<f32> {
     var c = mix(shade, mid, smoothstep(0.08, 0.5, s));
     c = mix(c, lit, smoothstep(0.42, 0.92, s));
     // Thin edges that face the sun glow: the silver/golden lining of a backlit cloud.
-    let thin = 1.0 - smoothstep(0.0, 0.22, d);
+    let thin = 1.0 - smoothstep(0.0, 0.22, d.x);
     let toward = clamp(0.35 + facing * 3.0, 0.0, 1.0);
     c = c + g.sun_col.rgb * 0.28 * thin * toward * g.sun.z;
     return c;
@@ -198,13 +244,13 @@ fn rain(pos: vec2<f32>, px: f32) -> f32 {
         q.x = q.x + kf * 17.3;
         let col = floor(q.x / cw);
         let ci = i32(col);
-        let phase = hash2(vec2<i32>(ci, 91 + k));
+        let phase = hf(ci, 91 + k);
         let yy = (q.y + phase * period * 7.0) / period;
         let cyc = i32(floor(yy));
         let y = fract(yy) * period;
-        let h = hash2(vec2<i32>(ci * 131 + cyc * 7919, 311 + k));
+        let h = hf(ci * 131 + cyc * 7919, 311 + k);
         if (h > 0.22 + 0.6 * g.fx.y) { continue; }
-        let h2 = hash2(vec2<i32>(ci * 17 + cyc * 104729, 7 + k * 13));
+        let h2 = hf(ci * 17 + cyc * 104729, 7 + k * 13);
         let xc = (0.15 + 0.7 * h2) * cw;
         let dx = abs((q.x - col * cw) - xc);
         let along = 1.0 - y / len;
@@ -228,14 +274,14 @@ fn splash(pos: vec2<f32>, px: f32, depth: f32) -> f32 {
         let q = pos / cs;
         let c = floor(q);
         let ci = vec2<i32>(i32(c.x), i32(c.y));
-        let ph = hash2(vec2<i32>(ci.x + 3 * b, ci.y + 4001));
+        let ph = hf(ci.x + 3 * b, ci.y + 4001);
         let tt = g.win.z * 1.1 + ph * 7.0;
         let cyc = i32(floor(tt));
         let phase = fract(tt);
-        let h = hash2(vec2<i32>(ci.x * 31 + cyc * 7919, ci.y * 17 + cyc * 104729 + 5000 * (b + 1)));
+        let h = hf(ci.x * 31 + cyc * 7919, ci.y * 17 + cyc * 104729 + 5000 * (b + 1));
         if (h > 0.16 + 0.4 * g.fx.y) { continue; }
-        let jx = hash2(vec2<i32>(ci.x * 3 + cyc * 13, ci.y + cyc * 5 + 6000 * (b + 1)));
-        let jy = hash2(vec2<i32>(ci.x + cyc * 29, ci.y * 7 + cyc * 3 + 7000 * (b + 1)));
+        let jx = hf(ci.x * 3 + cyc * 13, ci.y + cyc * 5 + 6000 * (b + 1));
+        let jy = hf(ci.x + cyc * 29, ci.y * 7 + cyc * 3 + 7000 * (b + 1));
         let o = (fract(q) - vec2<f32>(0.25 + 0.5 * jx, 0.3 + 0.4 * jy)) * cs;
         let r = phase * 0.42 * cs.x;
         let ring = 1.0 - smoothstep(0.0, 0.03 + 0.5 * px + 0.02 * bf, abs(length(vec2<f32>(o.x, o.y / 0.4)) - r));
@@ -254,10 +300,10 @@ fn snow(pos: vec2<f32>, px: f32) -> f32 {
         let sway = sin(g.win.z * (0.6 + 0.3 * kf) + pos.y * 0.15 + kf * 2.0) * (0.8 + 0.4 * kf);
         let q = vec2<f32>(pos.x + sway + g.win.z * g.fx.z * 8.0 + kf * 31.0, pos.y + g.win.z * speed + kf * 17.0) / cell;
         let c = floor(q);
-        let h = hash2(vec2<i32>(i32(c.x), i32(c.y) + 211 * (k + 1)));
+        let h = hf(i32(c.x), i32(c.y) + 211 * (k + 1));
         if (h > 0.12 + 0.5 * g.fx.y) { continue; }
-        let jx = hash2(vec2<i32>(i32(c.x), i32(c.y) + 777 + k));
-        let jy = hash2(vec2<i32>(i32(c.x) + 5, i32(c.y) + 313 + k));
+        let jx = hf(i32(c.x), i32(c.y) + 777 + k);
+        let jy = hf(i32(c.x) + 5, i32(c.y) + 313 + k);
         let centre = vec2<f32>(0.2 + 0.6 * jx, 0.2 + 0.6 * jy);
         let d = distance(fract(q), centre) * cell;
         let r = 0.11 - 0.025 * kf;
@@ -289,8 +335,10 @@ fn moon_layer(pos: vec2<f32>, px: f32, base: vec3<f32>) -> vec3<f32> {
     let q = (pos - g.moon.xy) / radius;
     let r2 = dot(q, q);
     var col = base;
-    // soft halo
-    col = col + vec3<f32>(0.75, 0.8, 1.0) * 0.10 * exp(-sqrt(r2) * 1.6) * g.moon.z;
+    // soft halo (negligible beyond a few radii)
+    if (r2 < 100.0) {
+        col = col + vec3<f32>(0.75, 0.8, 1.0) * 0.10 * exp(-sqrt(r2) * 1.6) * g.moon.z;
+    }
     if (r2 >= 1.0 + 2.0 * px / radius) { return col; }
     let nz = sqrt(max(1.0 - r2, 0.0));
     let n = vec3<f32>(q.x, q.y, nz);
@@ -324,7 +372,8 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
     let gl = g.glow.rgb;
     let gs = g.glow.a;
     col = mix(col, gl, clamp(gs * 0.75 * exp(-dsun / 13.0), 0.0, 1.0));
-    let band = exp(-pow((pos.x - g.sun.x) / (0.22 * g.dims.x + 8.0), 2.0)) * exp(-max(el, 0.0) / 16.0);
+    let bx = (pos.x - g.sun.x) / (0.22 * g.dims.x + 8.0);
+    let band = exp(-(bx * bx)) * exp(-max(el, 0.0) / 16.0);
     col = mix(col, gl, clamp(gs * 0.55 * band, 0.0, 1.0));
 
     // Stars, then the bodies, all behind the clouds.
@@ -339,7 +388,9 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
         let sun_r = 1.5;
         let sd = dsun / sun_r;
         let disc = (1.0 - smoothstep(1.0 - 2.0 * px / sun_r, 1.0 + 2.0 * px / sun_r, sd)) * g.sun.z;
-        col = col + g.sun_col.rgb * 0.35 * exp(-sd * 0.5) * g.sun.z;
+        if (sd < 14.0) {
+            col = col + g.sun_col.rgb * 0.35 * exp(-sd * 0.5) * g.sun.z;
+        }
         // The disc itself is brighter than the glow around it, warm white to deep orange.
         let disc_col = clamp(mix(g.sun_col.rgb * 1.5, vec3<f32>(1.0, 0.88, 0.6), 0.5), vec3<f32>(0.0), vec3<f32>(1.0));
         col = mix(col, disc_col, disc);
@@ -423,7 +474,7 @@ fn vs_cloud(@builtin(vertex_index) vi: u32, inst: Inst) -> VsOut {
 fn fs_cloud(i: VsOut) -> @location(0) vec4<f32> {
     let pos = vec2<f32>(i.sky.x + i.uv.x * i.sky.z, i.sky.y - i.uv.y * i.sky.w);
     let d = density(pos);
-    let a = smoothstep(0.0, g.dims.z, d);
+    let a = smoothstep(0.0, g.dims.z, d.x);
     if (a < 0.001) { return vec4<f32>(0.0); }
     let cc = cloud_color(pos, d);
     // Fade into the haze near the horizon.

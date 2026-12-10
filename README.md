@@ -16,7 +16,7 @@ Dynamic wallpaper: a cartoon city seen from a hill. See [PLAN.md](PLAN.md).
 | P3 night: windows light up at dusk and thin out late, street and pier lamps, window bloom, god rays from a low sun | done (city glow dome, moonlit ground not yet) |
 | P3.5 rain (wind-slanted, 3 depth layers), snow, lightning, ground splashes, puddles, wet/snow that lingers after the weather | done |
 | P4 audio-reactive lights: system sound (WASAPI loopback) -> bass pulses the bloom, mids flicker windows, highs sparkle; auto gain, calm when silent, stronger at night | done (see `--audio demo`) |
-| P6 panorama: `ground_mode = "panorama"` makes one wide scene across all monitors (sky width, bezel gaps hidden), city anchored over the primary monitor, outskirts fade to open country | done (art polish and a full performance pass still open) |
+| P6 panorama: `ground_mode = "panorama"` makes one wide scene across all monitors (sky width, bezel gaps hidden), city anchored over the primary monitor, outskirts fade to open country | done; performance measured (see below) |
 | P5 Windows polish: tray icon (pause, open/reload config, start with Windows, quit), monitor hotplug / DPI change / Explorer restart rebuild, no drawing under full-screen windows, battery frame rate, config hot reload | done: native settings window (tray > 설정 열기…, or `hillview --settings`) with place search, weather, audio, display; lost-GPU recovery |
 
 ## Try it
@@ -66,3 +66,13 @@ it stops after `--seconds` (0 = until killed).
   integrated GPU about 97 % busy here. On the display GPU (RTX 3080) it is about 1-6 % at 30 fps
   (noisy counters, a weaker GPU will show more).
 - The frame rate follows `display.fps` in both preview and desktop mode.
+
+## Performance (measured, RTX 3080 drawing 2560x1440 + 3840x2160@150 %, 3D engine of the hillview process)
+
+| scene | RTX 3080 | iGPU (UHD 630, half-res) |
+|---|---|---|
+| day / night, clear | about 1 % | about 7 % |
+| rain at night | about 1.5 % | about 13 % |
+| snow, day | about 2 % | - |
+
+Counters are noisy (idle GPU clocks inflate the percentage); frames are only drawn when something visible moves.
