@@ -40,7 +40,7 @@ impl Gpu {
 
     /// `prefer` = PCI `(vendor, device)` of the GPU to use if it is available and can present to
     /// `surface`: the one that drives the monitors (see `embed::display_adapter`). Otherwise the
-    /// low-power GPU is used, a wallpaper must stay cheap.
+    /// fastest GPU is used (the user runs this on the dGPU).
     pub fn with_instance_preferring(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
@@ -55,7 +55,7 @@ impl Gpu {
         let adapter = match preferred {
             Some(a) => a,
             None => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
+                power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: surface,
                 force_fallback_adapter: false,
                 ..Default::default()

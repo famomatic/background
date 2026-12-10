@@ -156,7 +156,7 @@ fn emit_at(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
 }
 
 // Shades one pixel. Returns rgb and coverage (0 = sky).
-fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
+fn shade_core(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     let m = load_mat(p, dims);
     if (m == 0u) { return vec4<f32>(0.0); }
     let kind = m >> 4u;
@@ -268,6 +268,45 @@ fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
         col = col + L.key.rgb * 0.55 * back * (0.4 + 0.6 * depth);
     }
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+
+// What the lake shows at source pixel `q` (above the shore): the lit scene, its window light, or
+// the sky where there is nothing.
+fn reflected(q: vec2<i32>, dims: vec2<i32>, axis: f32) -> vec3<f32> {
+    let m = load_mat(q, dims);
+    if (m == 0u) {
+        let up = clamp((axis - f32(q.y)) / f32(dims.y), 0.0, 1.0);
+        return mix(L.haze.rgb, L.sky.rgb, smoothstep(0.0, 0.55, up));
+    }
+    return shade_core(q, dims).rgb + emit_at(q, dims).rgb * 0.9;
+}
+
+// The lake in front of the city: the picture above the far shore, mirrored, smeared a little
+// downward and bent sideways by ripples; clearer near the shore, murkier close to the viewer.
+fn lake_reflect(p: vec2<i32>, dims: vec2<i32>, base: vec3<f32>) -> vec3<f32> {
+    let h = f32(dims.y);
+    let axis = L.wx.z * h;
+    let dy = f32(p.y) - axis;
+    if (dy < 0.0) { return base; }
+    let px = h / 1080.0;
+    let rip = (vn(vec2<f32>(f32(p.x) / h * 16.0, f32(p.y) / h * 60.0)) - 0.5) * (3.0 + 0.05 * dy / px) * px;
+    var acc = vec3<f32>(0.0);
+    for (var k = 0; k < 3; k = k + 1) {
+        let sy = axis - dy * 0.96 - f32(k) * 3.0 * px;
+        acc = acc + reflected(vec2<i32>(i32(f32(p.x) + rip), i32(sy)), dims, axis);
+    }
+    let refl = acc / 3.0;
+    let f = mix(0.80, 0.40, smoothstep(0.0, 0.22, dy / h));
+    return mix(base, refl, f);
+}
+
+fn shade(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
+    var c = shade_core(p, dims);
+    let m = load_mat(p, dims);
+    if (m == (5u << 4u | 1u) && L.wx.z > 0.0 && c.a > 0.5) {
+        c = vec4<f32>(lake_reflect(p, dims, c.rgb), c.a);
+    }
+    return c;
 }
 
 struct LitOut {

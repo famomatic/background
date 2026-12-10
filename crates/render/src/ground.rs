@@ -51,6 +51,8 @@ struct Target {
     size: (u32, u32),
     rev: u64,
     slice: [f32; 2],
+    /// UV y of the lake shore (the reflection axis), 0 = none.
+    lake_top: f32,
     /// The whole `lit` texture (2D array): layer 0 mip 0 is the lit ground, layer 0 mip 1 the window
     /// glow (half size), layer 1 the light of the lit windows and lamps (premultiplied, alpha = a
     /// per-window id) that the sky pass adds, so it can modulate them every frame, layer 2 what the
@@ -230,7 +232,7 @@ impl GroundPass {
             haze: c4(l.haze, 0.0),
             sky: c4(l.sky, 0.0),
             misc: [0.55 * (1.0 - 0.6 * l.fog), 0.85 + 0.15 * l.fog, l.fog, l.windows],
-            wx: [l.wet, l.snow, 0.0, 0.0],
+            wx: [l.wet, l.snow, t.lake_top, 0.0],
         };
         self.gpu.queue.write_buffer(&t.light_buf, 0, bytemuck::bytes_of(&u));
         let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("ground light") });
@@ -369,7 +371,7 @@ impl GroundPass {
             ],
         });
         // The G-buffer textures live on inside the bind group.
-        Target { size, rev, slice, lit_view, lit_mip0, emis_mip0, info_mip0, glow_mip, light_bg, light_buf, last: None, dirty: true }
+        Target { size, rev, slice, lake_top: scene.lake_top, lit_view, lit_mip0, emis_mip0, info_mip0, glow_mip, light_bg, light_buf, last: None, dirty: true }
     }
 }
 

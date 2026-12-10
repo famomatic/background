@@ -13,12 +13,12 @@ pub fn generate(p: &SceneParams) -> GroundScene {
     let mut g = Gen::new(*p);
     g.mountains();
     g.plain();
+    g.side_hills();
     g.water();
     g.city();
-    g.side_hills();
     g.foreground();
     g.trees();
-    GroundScene { vertices: g.mesh.v, tallest_top: g.tallest_top, building_count: g.buildings }
+    GroundScene { vertices: g.mesh.v, tallest_top: g.tallest_top, building_count: g.buildings, lake_top: g.lake_top }
 }
 
 struct Gen {
@@ -40,6 +40,7 @@ struct Gen {
     /// Width of one "screen" of scenery: edge zones, trees and the city's spread use this, not the
     /// whole picture, so a panorama gets a city of the same size and not a stretched one.
     ae: f32,
+    lake_top: f32,
     /// x of the city anchor.
     anchor_x: f32,
 }
@@ -69,6 +70,7 @@ impl Gen {
             height_scale,
             house_bias,
             ae,
+            lake_top: 0.0,
             anchor_x,
         }
     }
@@ -118,6 +120,14 @@ impl Gen {
 
     fn water(&mut self) {
         let (a, hy) = (self.aspect, self.hy);
+        // A lake between the city and the foreground: the city stands on the far shore and its
+        // reflection (the lit pass mirrors the picture about `lake_top`) fills the water.
+        self.lake_top = hy + 0.108;
+        self.mesh.quad(
+            [[-0.05 * a, self.lake_top], [1.05 * a, self.lake_top], [1.05 * a, 1.0], [-0.05 * a, 1.0]],
+            [0.62, 0.62, 0.92, 0.92],
+            Attr::flat(mat(kind::WATER, 1), [0.0, 0.8]),
+        );
         let shore = 0.15 * self.ae;
         let mut rng = self.rng(7);
         for (side, edge) in [(-1.0f32, self.p.edge_left), (1.0, self.p.edge_right)] {
@@ -226,7 +236,7 @@ impl Gen {
             .collect();
         for row in 0..ROWS {
             let t = row as f32 / (ROWS - 1) as f32;
-            let y_base = hy + 0.010 + t.powf(1.5) * 0.17;
+            let y_base = hy + 0.010 + t.powf(1.5) * 0.085;
             let s = 0.20 + 0.80 * t.powf(1.3);
             let depth = 0.12 + 0.68 * t;
             let mut x = self.city_x0 + rng.f() * 0.02;
@@ -418,7 +428,11 @@ impl Gen {
                 let x = -0.05 * a + 1.10 * a * i as f32 / n as f32;
                 let w = self.ridge_weight(x);
                 let bump = 0.24 * w.powf(0.9) * (0.75 + 0.5 * fbm(x * 2.3, seed, 3));
+                // Only where the ridge rises: below the flat part the lake (or plain) shows.
                 pts.push((x, (self.hy + 0.085) - bump));
+            }
+            if pts.len() < 2 {
+                continue;
             }
             // Only the part of the line that rises above the plain matters; keep all of it, it is cheap.
             self.mesh.under_line(&pts, 1.0, 0.45, 0.85, mat(kind::HILL, 1));
@@ -433,7 +447,7 @@ impl Gen {
         for i in 0..=n {
             let x = -0.05 * a + 1.10 * a * i as f32 / n as f32;
             let edge = smoothstep(0.30 * self.ae, 0.0, x).max(smoothstep(a - 0.30 * self.ae, a, x));
-            let y = 0.835 + 0.04 * (fbm(x * 1.6, seed, 3) - 0.5) * 2.0 - 0.075 * edge;
+            let y = 0.985 + 0.012 * (fbm(x * 1.6, seed, 3) - 0.5) * 2.0 - 0.07 * edge;
             pts.push((x, y));
         }
         self.mesh.under_line(&pts, 1.0, 0.92, 1.0, mat(kind::HILL, 0));
@@ -442,7 +456,7 @@ impl Gen {
         let mut prev: Option<(f32, f32, f32)> = None;
         for i in 0..=14 {
             let t = i as f32 / 14.0; // 0 = bottom, 1 = far
-            let y = 1.0 - t * 0.14;
+            let y = 1.0 - t * 0.04;
             let sway = (t * 5.0).sin() * 0.045 * (1.0 - t * 0.4);
             let x = self.anchor_x + 0.08 * self.ae + sway - t * 0.05;
             let half = 0.085 * (1.0 - t * 0.82);
@@ -517,6 +531,17 @@ mod tests {
     }
 
     #[test]
+    fn there_is_a_lake_between_the_city_and_the_foreground() {
+        let g = scene(SceneParams::default());
+        assert!(g.lake_top > SceneParams::default().horizon && g.lake_top < 0.95, "{}", g.lake_top);
+        let lake: Vec<&Vertex> = g.vertices.iter().filter(|v| v.material == (kind::WATER << 4 | 1)).collect();
+        assert!(!lake.is_empty());
+        // Every building stands on the far shore: its foot is above the lake's top edge.
+        let city_bottom = g.vertices.iter().filter(|v| v.material >> 4 == kind::WALL).map(|v| v.pos[1]).fold(0.0, f32::max);
+        assert!(city_bottom <= g.lake_top + 0.005, "city reaches {city_bottom}, lake starts {}", g.lake_top);
+    }
+
+    #[test]
     fn there_are_street_lamps() {
         let g = scene(SceneParams::default());
         let n = g.vertices.iter().filter(|v| v.material >> 4 == kind::LAMP).count();
@@ -552,7 +577,8 @@ mod tests {
 
     /// UV x extent of all vertices of one material kind.
     fn extent(v: &[Vertex], k: u32) -> Option<(f32, f32)> {
-        let xs: Vec<f32> = v.iter().filter(|v| v.material >> 4 == k).map(|v| v.pos[0]).collect();
+        // (The lake in front of the city is water too, variant 1; these tests are about the harbour.)
+        let xs: Vec<f32> = v.iter().filter(|v| v.material >> 4 == k && !(k == kind::WATER && v.material & 15 == 1)).map(|v| v.pos[0]).collect();
         (!xs.is_empty()).then(|| (xs.iter().cloned().fold(f32::MAX, f32::min), xs.iter().cloned().fold(f32::MIN, f32::max)))
     }
 

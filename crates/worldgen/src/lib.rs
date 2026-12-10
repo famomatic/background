@@ -104,4 +104,7 @@ pub struct GroundScene {
     /// Tallest building top (UV y, smaller = higher); handy for tests and framing checks.
     pub tallest_top: f32,
     pub building_count: u32,
+    /// UV y of the far shore of the lake in front of the city (the line the reflections mirror
+    /// about); 0 = no lake.
+    pub lake_top: f32,
 }
