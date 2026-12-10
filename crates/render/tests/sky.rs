@@ -128,8 +128,12 @@ fn upper_monitor_of_a_stack_shows_sky_only() {
     // And the horizon monitor below it does have clouds.
     let mut varied = 0;
     for y in (20..120).step_by(8) {
-        let (a, b) = (px(&img, w, 20, h + y), px(&img, w, w - 20, h + y));
-        varied = varied.max((0..3).map(|k| (a[k] - b[k]).abs()).max().unwrap());
+        // Clouds are sparse: compare along the whole row, not just the two ends.
+        let row: Vec<[i32; 3]> = (10..w - 10).step_by(10).map(|x| px(&img, w, x, h + y)).collect();
+        for k in 0..3 {
+            let (lo, hi) = row.iter().fold((i32::MAX, i32::MIN), |(l, hh), p| (l.min(p[k]), hh.max(p[k])));
+            varied = varied.max(hi - lo);
+        }
     }
     assert!(varied > 20, "lower monitor shows no clouds ({varied})");
 }

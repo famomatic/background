@@ -91,131 +91,7 @@ fn vnoise(p: vec2<f32>, n: i32) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-// Fractal noise: x = all six octaves, y = only the first three (the big shapes), both 0..1. The
-// light probes of the cloud shading use the big shapes only, so they cost half as much.
-fn fbm(p0: vec2<f32>, n0: i32) -> vec2<f32> {
-    var p = p0;
-    var n = n0;
-    var amp = 0.5;
-    var sum = 0.0;
-    var norm = 0.0;
-    var low = 0.0;
-    var low_norm = 0.0;
-    for (var k = 0; k < 6; k = k + 1) {
-        let v = amp * vnoise(p + vec2<f32>(0.0, 17.0 * f32(k)), n);
-        sum = sum + v;
-        norm = norm + amp;
-        if (k < 3) {
-            low = low + v;
-            low_norm = low_norm + amp;
-        }
-        p = p * 2.0;
-        n = n * 2;
-        amp = amp * 0.5;
-    }
-    return vec2<f32>(sum / norm, low / low_norm);
-}
-
-// Same octave sum, big shapes only.
-fn fbm_low(p0: vec2<f32>, n0: i32) -> f32 {
-    var p = p0;
-    var n = n0;
-    var amp = 0.5;
-    var low = 0.0;
-    var norm = 0.0;
-    for (var k = 0; k < 3; k = k + 1) {
-        low = low + amp * vnoise(p + vec2<f32>(0.0, 17.0 * f32(k)), n);
-        norm = norm + amp;
-        p = p * 2.0;
-        n = n * 2;
-        amp = amp * 0.5;
-    }
-    return low / norm;
-}
-
 // ---- clouds -------------------------------------------------------------------------
-
-// Cloud density at a sky position (cm). > 0 is cloud.
-// Rounded puffs: 1 at a feature point, falling to 0 around it (cellular noise, nearest of 3x3).
-fn puffs(p: vec2<f32>) -> f32 {
-    let c = vec2<i32>(i32(floor(p.x)), i32(floor(p.y)));
-    let f = fract(p);
-    var best = 8.0;
-    for (var y = -1; y <= 1; y = y + 1) {
-        for (var x = -1; x <= 1; x = x + 1) {
-            let o = vec2<f32>(f32(x), f32(y));
-            let jit = vec2<f32>(hf(c.x + x, c.y + y), hf(c.x + x + 977, c.y + y + 311));
-            let d = distance(o + jit, f);
-            best = min(best, d);
-        }
-    }
-    return 1.0 - clamp(best * 1.25, 0.0, 1.0);
-}
-
-fn shape(h: f32) -> vec2<f32> {
-    // Cumulus: a flat base, then billowing tops that thin out with height.
-    let base = smoothstep(0.10, 0.16, h);
-    let top = 1.0 - smoothstep(0.25, 1.35, h);
-    return vec2<f32>(0.55 * base * top - (0.95 - 0.55 * g.params.z), 1.15);
-}
-
-// x: cloud density at a sky position (cm), > 0 is cloud; y: the same from the big shapes only.
-fn density(pos: vec2<f32>) -> vec2<f32> {
-    let cells = i32(g.dims.y);
-    let cell = g.dims.x / g.dims.y;                    // cm per lattice cell
-    let h = pos.y * g.win.w / 60.0;                    // 0 at the horizon, 1 at the top of the horizon monitor
-    // Stretch the field sideways: towers are narrower than they are wide.
-    let u = vec2<f32>((pos.x + g.params.w) / cell, pos.y / cell * 1.35);
-    let n = fbm(u, cells);
-    let sh = shape(h);
-    // Big masses from the noise, round "cauliflower" lobes on top of them from the puffs.
-    // (only on top of an existing mass: lobes on the cloud, not clouds out of nothing)
-    let b = puffs(u * 3.6);
-    let lobe = 0.24 * (1.0 - smoothstep(0.5, 0.9, h));     // none up high: no towers in the zenith
-    let v = n + vec2<f32>(lobe * b) * smoothstep(vec2<f32>(0.34), vec2<f32>(0.6), n);
-    return v * sh.y + vec2<f32>(sh.x);
-}
-
-fn lobed(n: f32, b: f32, h: f32) -> f32 {
-    return n + 0.24 * (1.0 - smoothstep(0.5, 0.9, h)) * b * smoothstep(0.34, 0.6, n);
-}
-
-fn density_low(pos: vec2<f32>) -> f32 {
-    let cells = i32(g.dims.y);
-    let cell = g.dims.x / g.dims.y;
-    let h = pos.y * g.win.w / 60.0;
-    let u = vec2<f32>((pos.x + g.params.w) / cell, pos.y / cell * 1.35);
-    let sh = shape(h);
-    return lobed(fbm_low(u, cells), puffs(u * 3.6), h) * sh.y + sh.x;
-}
-
-fn cloud_color(pos: vec2<f32>, d: vec2<f32>) -> vec3<f32> {
-    let to_sun = g.sun.xy - pos;
-    let dir = to_sun / max(length(to_sun), 8.0); // short near the sun: no pinch where the direction flips
-    // Two probes toward the sun on the big shapes: how much cloud lies between this point and the light.
-    let d1 = density_low(pos + dir * 1.3);
-    let d2 = density_low(pos + dir * 3.4);
-    let facing = d.y - 0.55 * d1 - 0.45 * d2;
-    let h = pos.y * g.win.w / 60.0;
-    var s = 0.5 + facing * 4.6;
-    s = s - (1.0 - smoothstep(0.02, 0.3, h)) * 0.28;   // dark flat undersides near the horizon
-    s = clamp(s, 0.0, 1.0);
-    let lit = g.cloud_lit.rgb;
-    let shade = g.cloud_shade.rgb;
-    // A painted middle tone: the shade pulled toward the glow of the sky (pink at sunset).
-    let warmth = clamp(g.glow.a * 1.2, 0.0, 1.0);
-    let mid = mix(mix(shade, lit, 0.5), g.glow.rgb, 0.30 * warmth);
-    // Three tones with narrow, slightly soft steps (cel shading).
-    var c = shade;
-    c = mix(c, mid, smoothstep(0.30, 0.36, s));
-    c = mix(c, lit, smoothstep(0.62, 0.68, s));
-    c = c * (0.93 + 0.14 * s);                       // a little gradient inside each tone
-    // Thin edges facing the sun glow in the sun's colour.
-    let thin = 1.0 - smoothstep(0.0, 0.16, d.x);
-    let toward = clamp(0.30 + facing * 3.0, 0.0, 1.0);
-    c = c + mix(g.sun_col.rgb, g.glow.rgb, 0.3) * 0.34 * thin * toward * max(g.sun.z, 0.35 * (1.0 - g.params.y));
-    return c;
-}
 
 // ---- audio ----------------------------------------------------------------------------
 
@@ -475,7 +351,7 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
         }
         // The glow of the city rising into the sky above it (the blurred window light, sampled
         // from below).
-        if (g.sun.w > 0.001 && gl.a < 0.5) {
+        if (g.sun.w > 0.001 && gl.a < 0.5 && g.params.y > 0.25) {
             var up = 0.0;
             for (var k = 0; k < 4; k = k + 1) {
                 up = up + textureSampleLevel(lit, lit_s, i.uv + vec2<f32>((f32(k) - 1.5) * 0.035, 0.05 + 0.06 * f32(k)), 0, 1.0).a * (0.42 - 0.09 * f32(k));
@@ -525,17 +401,108 @@ fn vs_cloud(@builtin(vertex_index) vi: u32, inst: Inst) -> VsOut {
     return o;
 }
 
+// ---- clouds -------------------------------------------------------------------------
+
+// Towering cumulus made of overlapping round billows with a flat base. Every lattice cell may
+// hold one cloud; its billows are discs, a pixel belongs to the disc it lies deepest in, and that
+// disc is shaded like a sphere lit by the sun, so each lobe reads as its own round puff and the
+// seams between lobes show as creases.
+
+const BIG: i32 = 6;       // large billows per cloud
+const SMALL: i32 = 8;     // small ones on its outline: the cauliflower bumps
+
+// Centre (xy) and radius (z) of big billow `j` of the cloud in lattice cell `w`.
+fn big(w: i32, j: i32, s: f32, tower: f32, base_y: f32, centre_x: f32) -> vec3<f32> {
+    let t = f32(j) / f32(BIG - 1);
+    let hj = hf(w * 32 + j, 9200);
+    let hk = hf(w * 32 + j, 9300);
+    let r = s * mix(0.60, 0.26, t) * (0.8 + 0.4 * hj);
+    let cx = centre_x + (hk - 0.5) * s * mix(2.8, 0.7, t);
+    let cy = base_y + r * 0.75 + t * s * tower * 1.7;
+    return vec3<f32>(cx, cy, r);
+}
+
+// x: how deep inside the cloud (0 at the edge, 1 at the heart of a billow; <= 0 outside),
+// yz: the position on that billow's disc (-1..1, so the sphere normal).
+fn billows(pos: vec2<f32>) -> vec3<f32> {
+    let n = i32(g.dims.y);                       // cells across the sky
+    let cw = g.dims.x / g.dims.y;                // cell width (cm)
+    let x = pos.x + g.params.w;
+    let cell0 = i32(floor(x / cw));
+    var best = vec3<f32>(-1.0, 0.0, 0.0);
+    for (var dc = -1; dc <= 1; dc = dc + 1) {
+        let ci = cell0 + dc;
+        let w = ((ci % n) + n) % n;
+        if (hf(w, 9101) > 0.40 + 0.7 * g.params.z) { continue; }    // this cell holds no cloud
+        let s = cw * (0.42 + 0.40 * hf(w, 9102));                  // size (cm)
+        let tower = 0.45 + 1.0 * hf(w, 9103);
+        let base_y = 0.3 + 2.4 * hf(w, 9104);
+        let centre_x = (f32(ci) + 0.25 + 0.5 * hf(w, 9105)) * cw;
+        // Skip the whole cloud if the pixel is clearly outside its bounding box.
+        if (abs(x - centre_x) > s * 3.4 || pos.y > base_y + s * (tower * 1.7 + 1.4) || pos.y < base_y - 0.2) { continue; }
+        for (var j = 0; j < BIG + SMALL; j = j + 1) {
+            var c: vec3<f32>;
+            if (j < BIG) {
+                c = big(w, j, s, tower, base_y, centre_x);
+            } else {
+                // A small billow on the outline of one of the big ones, on its upper half.
+                let p = big(w, (j - BIG) % BIG, s, tower, base_y, centre_x);
+                let ang = 3.14159 * (-0.15 + 1.3 * hf(w * 32 + j, 9400));
+                let rr = p.z * (0.30 + 0.16 * hf(w * 32 + j, 9500));
+                c = vec3<f32>(p.x + cos(ang) * p.z * 0.92, p.y + sin(ang) * p.z * 0.92, rr);
+            }
+            let dv = vec2<f32>(x - c.x, pos.y - c.y);
+            let l2 = dot(dv, dv);
+            if (l2 > c.z * c.z * 1.4) { continue; }                 // far outside this billow
+            // A scalloped rim: the radius wobbles around the disc (two cheap waves, no atan).
+            let u = dv / c.z;
+            let wob = 1.0 + 0.07 * sin(u.x * 6.5 + f32(j) * 1.7) * cos(u.y * 5.5 + f32(j) * 2.3) + 0.04 * sin((u.x - u.y) * 14.0 + f32(j) * 3.1);
+            let r = c.z * wob;
+            var d = (r - sqrt(l2)) / r;
+            d = min(d, (pos.y - base_y) * 2.5);                    // flat base
+            if (d > best.x) { best = vec3<f32>(d, dv.x / r, dv.y / r); }
+        }
+    }
+    return best;
+}
+
+// Premultiplied colour and coverage of the cloud at a sky position (cm).
+fn cloud_pixel(pos: vec2<f32>) -> vec4<f32> {
+    let b = billows(pos);
+    let a = smoothstep(0.0, 0.05, b.x);
+    if (a < 0.002) { return vec4<f32>(0.0); }
+    let nz = sqrt(max(1.0 - b.y * b.y - b.z * b.z, 0.0));
+    let n3 = vec3<f32>(b.y, b.z, nz);
+    let to_sun = g.sun.xy - pos;
+    let l2 = to_sun / max(length(to_sun), 8.0);                    // short near the sun: no pinch
+    let l3 = normalize(vec3<f32>(l2.x, l2.y, 0.55));
+    var s = dot(n3, l3) * 0.5 + 0.5;
+    // Low and flat undersides stay in shadow; high tops catch the light.
+    let h = pos.y * g.win.w / 60.0;
+    s = s - (1.0 - smoothstep(0.02, 0.4, h)) * 0.22 + smoothstep(0.3, 0.9, h) * 0.08;
+    let lit = g.cloud_lit.rgb;
+    let shade = g.cloud_shade.rgb;
+    // A painted middle tone: the shade pulled toward the glow of the sky (pink at sunset).
+    let warmth = clamp(g.glow.a * 1.2, 0.0, 1.0);
+    let mid = mix(mix(shade, lit, 0.5), g.glow.rgb, 0.30 * warmth);
+    // Three tones with narrow steps (cel shading), a little gradient inside each.
+    var c = shade;
+    c = mix(c, mid, smoothstep(0.34, 0.40, s));
+    c = mix(c, lit, smoothstep(0.62, 0.68, s));
+    c = c * (0.94 + 0.12 * s);
+    // The rim of a lobe that faces the sun glows in the sun's colour.
+    let rim = (1.0 - smoothstep(0.0, 0.22, b.x)) * smoothstep(0.45, 0.8, s);
+    c = c + mix(g.sun_col.rgb, g.glow.rgb, 0.3) * 0.40 * rim * max(g.sun.z, 0.35 * (1.0 - g.params.y));
+    // Fade into the haze near the horizon.
+    let haze = 1.0 - smoothstep(0.0, 0.12, h);
+    let col = mix(c, g.horizon.rgb, haze * 0.5);
+    let alpha = a * (1.0 - 0.6 * haze);
+    return vec4<f32>(col * alpha, alpha);
+}
+
 // Premultiplied cumulus colour and coverage at this pixel of the monitor.
 @fragment
 fn fs_cloud(i: VsOut) -> @location(0) vec4<f32> {
     let pos = vec2<f32>(i.sky.x + i.uv.x * i.sky.z, i.sky.y - i.uv.y * i.sky.w);
-    let d = density(pos);
-    let a = smoothstep(0.0, g.dims.z, d.x);
-    if (a < 0.001) { return vec4<f32>(0.0); }
-    let cc = cloud_color(pos, d);
-    // Fade into the haze near the horizon.
-    let haze = 1.0 - smoothstep(0.0, 0.12, pos.y * g.win.w / 60.0);
-    let cloud = mix(cc, g.horizon.rgb, haze * 0.5);
-    let alpha = a * (1.0 - 0.6 * haze);
-    return vec4<f32>(cloud * alpha, alpha);
+    return cloud_pixel(pos);
 }

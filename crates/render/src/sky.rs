@@ -41,7 +41,7 @@ struct Instance {
 
 const MAX_MONITORS: usize = 16;
 /// Target width of one lattice cell of the cloud noise (cm).
-const CLOUD_CELL_CM: f32 = 34.0;
+const CLOUD_CELL_CM: f32 = 13.0;
 /// Softness of cloud edges (density units).
 const CLOUD_EDGE_SOFTNESS: f32 = 0.025;
 
@@ -57,7 +57,7 @@ struct CloudTarget {
 }
 
 /// Clouds are drawn at this fraction of the width and height.
-const CLOUD_SCALE: f32 = 0.75;
+const CLOUD_SCALE: f32 = 0.65;
 /// How far the clouds may drift before the layer is redrawn (cm); other inputs use `CLOUD_EPS`.
 const CLOUD_WIND_STEP: f32 = 0.15;
 const CLOUD_EPS: f32 = 0.01;

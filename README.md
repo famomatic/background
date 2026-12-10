@@ -67,12 +67,13 @@ it stops after `--seconds` (0 = until killed).
   (noisy counters, a weaker GPU will show more).
 - The frame rate follows `display.fps` in both preview and desktop mode.
 
-## Performance (measured, RTX 3080 drawing 2560x1440 + 3840x2160@150 %, 3D engine of the hillview process)
+## Performance (measured, 3D engine of the hillview process, both monitors drawing: 2560x1440 + 3840x2160@150 %)
 
 | scene | RTX 3080 | iGPU (UHD 630, half-res) |
 |---|---|---|
-| day / night, clear | about 1 % | about 7 % |
-| rain at night | about 1.5 % | about 13 % |
-| snow, day | about 2 % | - |
+| day, clear | about 1 % | about 21 % |
+| dusk | about 1 % | about 29 % |
+| night | about 1 % | about 32 % |
 
+Earlier numbers in the history were taken while a full-screen window paused one monitor, so they were too low.
 Counters are noisy (idle GPU clocks inflate the percentage); frames are only drawn when something visible moves.
