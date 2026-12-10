@@ -71,9 +71,9 @@ it stops after `--seconds` (0 = until killed).
 
 | scene | RTX 3080 | iGPU (UHD 630, half-res) |
 |---|---|---|
-| day, clear | about 1 % | about 21 % |
-| dusk | about 1 % | about 29 % |
-| night | about 1 % | about 32 % |
+| day, clear | about 1 % | about 7 % |
+| dusk | about 1.5 % | about 9 % |
+| night | about 2 % | about 4-10 % |
 
-Earlier numbers in the history were taken while a full-screen window paused one monitor, so they were too low.
 Counters are noisy (idle GPU clocks inflate the percentage); frames are only drawn when something visible moves.
+Clouds are sprites baked on the CPU at start-up (about a second) and lit by the shader, so they cost little per frame.

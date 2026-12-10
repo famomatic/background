@@ -86,13 +86,15 @@ fn clouds_move_with_real_time_and_keep_their_shape() {
     let space = SkySpace::new(&[mon(0.0, 0.0)], &cfg.scene, SkyGap::Ignore);
     let (w, h) = (600u32, 340u32);
     let (a, _) = render_side_by_side(&gpu, &space, "2026-12-05T03:20:00Z", 0.0, w, h);
-    // 0.20 cm/s over 75 s = 15 cm = a quarter of the 60 cm width: the picture shifts by w/4 pixels.
-    let (b, _) = render_side_by_side(&gpu, &space, "2026-12-05T03:20:00Z", 75.0, w, h);
-    let shift = (w / 4) as i32;
+    // 0.20 cm/s over 6 s = 1.2 cm of the 60 cm width: the picture shifts by 12 pixels. (A short
+    // time on purpose: a cloud's light depends on where it is relative to the sun, so after a long
+    // drift it would no longer look the same.)
+    let (b, _) = render_side_by_side(&gpu, &space, "2026-12-05T03:20:00Z", 6.0, w, h);
+    let shift = (w / 50) as i32;
     let d = |p: [i32; 3], q: [i32; 3]| (0..3).map(|k| (p[k] - q[k]).abs()).sum::<i32>() as f64;
     let (mut moved, mut stayed) = (0.0, 0.0);
-    for y in (20..170).step_by(5) {
-        for x in (shift as u32..w).step_by(5) {
+    for y in (10..250).step_by(2) {
+        for x in (shift as u32 + 2..w).step_by(2) {
             // The wind adds to x, so features move towards -x: what was at x is now at x - shift.
             moved += d(px(&a, w, x, y), px(&b, w, (x as i32 - shift) as u32, y));
             stayed += d(px(&a, w, x, y), px(&b, w, x, y));

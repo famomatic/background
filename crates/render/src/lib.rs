@@ -1,7 +1,8 @@
 //! wgpu renderer. P0: GPU setup, shader loading with hot reload, and the
 //! virtual-monitor test pattern. The real scene passes (PLAN §4) come later.
 
-pub mod gpu;
+pub mod cloudgen;
+mod gpu;
 pub mod ground;
 pub mod monitors;
 pub mod offscreen;

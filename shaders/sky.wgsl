@@ -385,124 +385,85 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
 
 // ---- cloud layer ----------------------------------------------------------------------
 
-// The cloud pass fills a whole texture per monitor, so it needs no window size.
+// Clouds are sprites made at start-up (cloudgen.rs): what they hold is shape, not colour. Each
+// texel has the surface normal (rg), a crease/occlusion value (b) and coverage (a); here they are
+// lit for the current sun and sky colours. Drawn into a per-monitor layer that the main pass
+// composites (and scrolls by sub-pixel amounts between redraws).
+
+@group(2) @binding(0) var atlas: texture_2d<f32>;
+@group(2) @binding(1) var atlas_s: sampler;
+@group(2) @binding(2) var<uniform> mon: vec4<f32>;   // this monitor's sky rectangle: x0, y_top, w, h
+
+struct SpriteVs {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) world: vec2<f32>,
+    @location(2) far: f32,
+};
+
+// Instance: a = (centre x, base y, width, height) in cm; r = atlas rectangle; b = (far, flip).
 @vertex
-fn vs_cloud(@builtin(vertex_index) vi: u32, inst: Inst) -> VsOut {
+fn vs_sprite(
+    @builtin(vertex_index) vi: u32,
+    @builtin(instance_index) ii: u32,
+    @location(0) a: vec4<f32>,
+    @location(1) r: vec4<f32>,
+    @location(2) b: vec4<f32>,
+) -> SpriteVs {
     var corner = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
         vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
     );
-    let uv = corner[vi];
-    var o: VsOut;
-    o.pos = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
-    o.uv = uv;
-    o.sky = inst.sky;
-    o.flags = inst.flags;
+    let q = corner[vi];
+    let width = g.dims.x;
+    // The cloud drifts left with the wind and wraps around the sky; every cloud is drawn twice,
+    // the second copy one sky-width to the left, so one that crosses the seam shows on both sides.
+    var cx = a.x - g.params.w;
+    cx = cx - width * floor(cx / width);
+    if ((ii % 2u) == 1u) { cx = cx - width; }
+    let wx = cx + (q.x - 0.5) * a.z;
+    let wy = a.y + (1.0 - q.y) * a.w;
+    var o: SpriteVs;
+    o.pos = vec4<f32>((wx - mon.x) / mon.z * 2.0 - 1.0, (wy - (mon.y - mon.w)) / mon.w * 2.0 - 1.0, 0.0, 1.0);
+    let u = select(q.x, 1.0 - q.x, b.y > 0.5);
+    o.uv = vec2<f32>(mix(r.x, r.z, u), mix(r.y, r.w, q.y));
+    o.world = vec2<f32>(wx, wy);
+    o.far = b.x;
     return o;
 }
 
-// ---- clouds -------------------------------------------------------------------------
-
-// Towering cumulus made of overlapping round billows with a flat base. Every lattice cell may
-// hold one cloud; its billows are discs, a pixel belongs to the disc it lies deepest in, and that
-// disc is shaded like a sphere lit by the sun, so each lobe reads as its own round puff and the
-// seams between lobes show as creases.
-
-const BIG: i32 = 6;       // large billows per cloud
-const SMALL: i32 = 8;     // small ones on its outline: the cauliflower bumps
-
-// Centre (xy) and radius (z) of big billow `j` of the cloud in lattice cell `w`.
-fn big(w: i32, j: i32, s: f32, tower: f32, base_y: f32, centre_x: f32) -> vec3<f32> {
-    let t = f32(j) / f32(BIG - 1);
-    let hj = hf(w * 32 + j, 9200);
-    let hk = hf(w * 32 + j, 9300);
-    let r = s * mix(0.60, 0.26, t) * (0.8 + 0.4 * hj);
-    let cx = centre_x + (hk - 0.5) * s * mix(2.8, 0.7, t);
-    let cy = base_y + r * 0.75 + t * s * tower * 1.7;
-    return vec3<f32>(cx, cy, r);
-}
-
-// x: how deep inside the cloud (0 at the edge, 1 at the heart of a billow; <= 0 outside),
-// yz: the position on that billow's disc (-1..1, so the sphere normal).
-fn billows(pos: vec2<f32>) -> vec3<f32> {
-    let n = i32(g.dims.y);                       // cells across the sky
-    let cw = g.dims.x / g.dims.y;                // cell width (cm)
-    let x = pos.x + g.params.w;
-    let cell0 = i32(floor(x / cw));
-    var best = vec3<f32>(-1.0, 0.0, 0.0);
-    for (var dc = -1; dc <= 1; dc = dc + 1) {
-        let ci = cell0 + dc;
-        let w = ((ci % n) + n) % n;
-        if (hf(w, 9101) > 0.40 + 0.7 * g.params.z) { continue; }    // this cell holds no cloud
-        let s = cw * (0.42 + 0.40 * hf(w, 9102));                  // size (cm)
-        let tower = 0.45 + 1.0 * hf(w, 9103);
-        let base_y = 0.3 + 2.4 * hf(w, 9104);
-        let centre_x = (f32(ci) + 0.25 + 0.5 * hf(w, 9105)) * cw;
-        // Skip the whole cloud if the pixel is clearly outside its bounding box.
-        if (abs(x - centre_x) > s * 3.4 || pos.y > base_y + s * (tower * 1.7 + 1.4) || pos.y < base_y - 0.2) { continue; }
-        for (var j = 0; j < BIG + SMALL; j = j + 1) {
-            var c: vec3<f32>;
-            if (j < BIG) {
-                c = big(w, j, s, tower, base_y, centre_x);
-            } else {
-                // A small billow on the outline of one of the big ones, on its upper half.
-                let p = big(w, (j - BIG) % BIG, s, tower, base_y, centre_x);
-                let ang = 3.14159 * (-0.15 + 1.3 * hf(w * 32 + j, 9400));
-                let rr = p.z * (0.30 + 0.16 * hf(w * 32 + j, 9500));
-                c = vec3<f32>(p.x + cos(ang) * p.z * 0.92, p.y + sin(ang) * p.z * 0.92, rr);
-            }
-            let dv = vec2<f32>(x - c.x, pos.y - c.y);
-            let l2 = dot(dv, dv);
-            if (l2 > c.z * c.z * 1.4) { continue; }                 // far outside this billow
-            // A scalloped rim: the radius wobbles around the disc (two cheap waves, no atan).
-            let u = dv / c.z;
-            let wob = 1.0 + 0.07 * sin(u.x * 6.5 + f32(j) * 1.7) * cos(u.y * 5.5 + f32(j) * 2.3) + 0.04 * sin((u.x - u.y) * 14.0 + f32(j) * 3.1);
-            let r = c.z * wob;
-            var d = (r - sqrt(l2)) / r;
-            d = min(d, (pos.y - base_y) * 2.5);                    // flat base
-            if (d > best.x) { best = vec3<f32>(d, dv.x / r, dv.y / r); }
-        }
-    }
-    return best;
-}
-
-// Premultiplied colour and coverage of the cloud at a sky position (cm).
-fn cloud_pixel(pos: vec2<f32>) -> vec4<f32> {
-    let b = billows(pos);
-    let a = smoothstep(0.0, 0.05, b.x);
-    if (a < 0.002) { return vec4<f32>(0.0); }
-    let nz = sqrt(max(1.0 - b.y * b.y - b.z * b.z, 0.0));
-    let n3 = vec3<f32>(b.y, b.z, nz);
-    let to_sun = g.sun.xy - pos;
+@fragment
+fn fs_sprite(i: SpriteVs) -> @location(0) vec4<f32> {
+    let t = textureSample(atlas, atlas_s, i.uv);
+    if (t.a < 0.004) { return vec4<f32>(0.0); }
+    var n = vec3<f32>(t.r * 2.0 - 1.0, t.g * 2.0 - 1.0, 0.0);
+    n.z = sqrt(max(1.0 - dot(n.xy, n.xy), 0.0));
+    if (g.fx.y < 0.0) { n = n; }
+    let to_sun = g.sun.xy - i.world;
     let l2 = to_sun / max(length(to_sun), 8.0);                    // short near the sun: no pinch
     let l3 = normalize(vec3<f32>(l2.x, l2.y, 0.55));
-    var s = dot(n3, l3) * 0.5 + 0.5;
-    // Low and flat undersides stay in shadow; high tops catch the light.
-    let h = pos.y * g.win.w / 60.0;
-    s = s - (1.0 - smoothstep(0.02, 0.4, h)) * 0.22 + smoothstep(0.3, 0.9, h) * 0.08;
+    var s = dot(n, l3) * 0.5 + 0.5;
+    s = s * (0.62 + 0.38 * t.b);                                   // creases stay in shadow
+    // Low undersides stay in shadow; high tops catch the light.
+    let h = i.world.y * g.win.w / 60.0;
+    s = s - (1.0 - smoothstep(0.02, 0.4, h)) * 0.2 + smoothstep(0.3, 0.9, h) * 0.06;
     let lit = g.cloud_lit.rgb;
     let shade = g.cloud_shade.rgb;
     // A painted middle tone: the shade pulled toward the glow of the sky (pink at sunset).
     let warmth = clamp(g.glow.a * 1.2, 0.0, 1.0);
     let mid = mix(mix(shade, lit, 0.5), g.glow.rgb, 0.30 * warmth);
-    // Three tones with narrow steps (cel shading), a little gradient inside each.
+    // Soft cel shading: three tones joined by short ramps, plus a gradient inside each tone.
     var c = shade;
-    c = mix(c, mid, smoothstep(0.34, 0.40, s));
-    c = mix(c, lit, smoothstep(0.62, 0.68, s));
-    c = c * (0.94 + 0.12 * s);
+    c = mix(c, mid, smoothstep(0.30, 0.42, s));
+    c = mix(c, lit, smoothstep(0.58, 0.70, s));
+    c = c * (0.9 + 0.2 * s);
     // The rim of a lobe that faces the sun glows in the sun's colour.
-    let rim = (1.0 - smoothstep(0.0, 0.22, b.x)) * smoothstep(0.45, 0.8, s);
-    c = c + mix(g.sun_col.rgb, g.glow.rgb, 0.3) * 0.40 * rim * max(g.sun.z, 0.35 * (1.0 - g.params.y));
-    // Fade into the haze near the horizon.
-    let haze = 1.0 - smoothstep(0.0, 0.12, h);
-    let col = mix(c, g.horizon.rgb, haze * 0.5);
-    let alpha = a * (1.0 - 0.6 * haze);
-    return vec4<f32>(col * alpha, alpha);
-}
-
-// Premultiplied cumulus colour and coverage at this pixel of the monitor.
-@fragment
-fn fs_cloud(i: VsOut) -> @location(0) vec4<f32> {
-    let pos = vec2<f32>(i.sky.x + i.uv.x * i.sky.z, i.sky.y - i.uv.y * i.sky.w);
-    return cloud_pixel(pos);
+    let rim = (1.0 - smoothstep(0.0, 0.5, t.a)) * smoothstep(0.4, 0.8, s) + (1.0 - smoothstep(0.55, 1.0, n.z)) * smoothstep(0.62, 0.9, s) * 0.5;
+    c = c + mix(g.sun_col.rgb, g.glow.rgb, 0.3) * 0.38 * rim * max(g.sun.z, 0.35 * (1.0 - g.params.y));
+    // Distant clouds sink into the haze; so does anything near the horizon.
+    let haze = max(i.far * 0.6, 1.0 - smoothstep(0.0, 0.12, h) * 1.0 + 0.0);
+    let hz = clamp(max(i.far * 0.55, 1.0 - smoothstep(0.0, 0.12, h)), 0.0, 1.0);
+    c = mix(c, g.horizon.rgb, hz * 0.55);
+    let alpha = t.a * (1.0 - 0.45 * hz);
+    return vec4<f32>(c * alpha, alpha);
 }

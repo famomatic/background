@@ -40,6 +40,59 @@ struct Instance {
 }
 
 const MAX_MONITORS: usize = 16;
+/// Dynamic-offset stride of the per-monitor rectangle in its uniform buffer.
+const MON_STRIDE: usize = 256;
+const MAX_CLOUDS: usize = 96;
+
+/// One cloud sprite in the sky (centimetres).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct CloudInst {
+    /// Centre x, base y, width, height.
+    pos: [f32; 4],
+    /// Atlas rectangle u0 v0 u1 v1.
+    uv: [f32; 4],
+    /// Distance haze 0..1, mirrored 0/1.
+    extra: [f32; 4],
+}
+
+fn hash01(n: u32) -> f32 {
+    let mut h = n.wrapping_mul(0x9E37_79B1) ^ 0x85EB_CA6B;
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    h = h.wrapping_mul(0x297A_2D39);
+    h ^= h >> 15;
+    (h >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// The clouds of a sky `width` cm wide with `cover` 0..1 of it clouded: deterministic, far ones
+/// first so nearer ones draw over them.
+fn plan_clouds(width: f32, cover: f32) -> Vec<CloudInst> {
+    let n = (((width / 60.0) * (1.1 + 6.0 * cover.clamp(0.0, 1.0))).round() as usize).clamp(2, MAX_CLOUDS);
+    let aspect = crate::cloudgen::SPRITE_H as f32 / crate::cloudgen::SPRITE_W as f32;
+    let mut v: Vec<(f32, CloudInst)> = (0..n as u32)
+        .map(|i| {
+            let r = |k: u32| hash01(i.wrapping_mul(131).wrapping_add(k));
+            let far = r(1).powf(0.8);
+            // Spread them along the sky with some jitter; near ones are big, far ones small.
+            let x = (i as f32 + 0.15 + 0.7 * r(2)) / n as f32 * width;
+            let w = (10.0 + 28.0 * r(3).powf(1.5)) * (1.0 - 0.5 * far);
+            let base = 0.1 + 1.6 * r(4) + 5.5 * far * r(5);
+            let spr = (r(6) * crate::cloudgen::SPRITES as f32) as usize % crate::cloudgen::SPRITES;
+            (
+                far,
+                CloudInst {
+                    pos: [x, base, w, w * aspect],
+                    uv: crate::cloudgen::uv_rect(spr),
+                    extra: [far, if r(7) > 0.5 { 1.0 } else { 0.0 }, 0.0, 0.0],
+                },
+            )
+        })
+        .collect();
+    v.sort_by(|a, b| b.0.total_cmp(&a.0));
+    v.into_iter().map(|(_, c)| c).collect()
+}
 /// Target width of one lattice cell of the cloud noise (cm).
 const CLOUD_CELL_CM: f32 = 13.0;
 /// Softness of cloud edges (density units).
@@ -68,6 +121,17 @@ pub struct SkyPass {
     shader: ShaderFile,
     pipeline: wgpu::RenderPipeline,
     cloud_pipeline: wgpu::RenderPipeline,
+    /// Cloud sprites: atlas, its bind group (atlas, sampler, per-monitor rectangle), the empty
+    /// group 1 the pipeline layout needs, and the instance list.
+    sprite_bg: wgpu::BindGroup,
+    empty_bg: wgpu::BindGroup,
+    sprite_layout: wgpu::BindGroupLayout,
+    empty_layout: wgpu::BindGroupLayout,
+    mon_buf: wgpu::Buffer,
+    cloud_buf: wgpu::Buffer,
+    cloud_count: u32,
+    /// What the instance list was made for (sky width, cover), to tell when to make it again.
+    cloud_plan: Option<(u32, u32)>,
     cloud_targets: Vec<Option<CloudTarget>>,
     /// The cloud inputs of the last cloud redraw, to tell when the layer is stale.
     cloud_key: Option<Globals>,
@@ -169,13 +233,101 @@ impl SkyPass {
             &[0; 12],
         );
         let empty = empty_tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        let (pipeline, cloud_pipeline) = build_pipelines(&gpu, &[&layout, &ground_layout], format, &shader.source())?;
+        // The cloud atlas (made once per process, see cloudgen.rs).
+        let atlas = crate::cloudgen::atlas();
+        let atlas_tex = gpu.device.create_texture_with_data(
+            &gpu.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("cloud atlas"),
+                size: wgpu::Extent3d {
+                    width: crate::cloudgen::ATLAS_W as u32,
+                    height: crate::cloudgen::ATLAS_H as u32,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &atlas.rgba,
+        );
+        let atlas_view = atlas_tex.create_view(&Default::default());
+        let sprite_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cloud sprites"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(16),
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let empty_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("empty"), entries: &[] });
+        let empty_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("empty"), layout: &empty_layout, entries: &[] });
+        let mon_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cloud monitor rects"),
+            size: (MAX_MONITORS * MON_STRIDE) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sprite_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cloud sprites"),
+            layout: &sprite_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&atlas_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &mon_buf, offset: 0, size: wgpu::BufferSize::new(16) }),
+                },
+            ],
+        });
+        let cloud_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cloud instances"),
+            size: (MAX_CLOUDS * 2 * std::mem::size_of::<CloudInst>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let (pipeline, cloud_pipeline) = build_pipelines(&gpu, &[&layout, &ground_layout], &empty_layout, &sprite_layout, format, &shader.source())?;
         Ok(Self {
             gpu,
             format,
             shader,
             pipeline,
             cloud_pipeline,
+            sprite_bg,
+            empty_bg,
+            sprite_layout,
+            empty_layout,
+            mon_buf,
+            cloud_buf,
+            cloud_count: 0,
+            cloud_plan: None,
             cloud_targets: Vec::new(),
             cloud_key: None,
             cloud_force: true,
@@ -201,7 +353,7 @@ impl SkyPass {
     /// Rebuilds the pipeline if the shader file changed; a broken shader keeps the old one.
     pub fn reload_if_changed(&mut self) -> bool {
         let Some(src) = self.shader.poll_changed() else { return false };
-        match build_pipelines(&self.gpu, &[&self.layout, &self.ground_layout], self.format, &src) {
+        match build_pipelines(&self.gpu, &[&self.layout, &self.ground_layout], &self.empty_layout, &self.sprite_layout, self.format, &src) {
             Ok((p, c)) => {
                 self.pipeline = p;
                 self.cloud_pipeline = c;
@@ -267,6 +419,19 @@ impl SkyPass {
         q.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         if !inst.is_empty() {
             q.write_buffer(&self.instances, 0, bytemuck::cast_slice(&inst));
+        }
+        for (i, it) in inst.iter().enumerate() {
+            q.write_buffer(&self.mon_buf, (i * MON_STRIDE) as u64, bytemuck::bytes_of(&it.sky));
+        }
+        let plan_key = (frame.width.to_bits(), frame.cloud_cover.to_bits());
+        if self.cloud_plan != Some(plan_key) {
+            let clouds = plan_clouds(frame.width, frame.cloud_cover);
+            // Every cloud twice in a row (the shader draws the second copy one sky-width over).
+            let doubled: Vec<CloudInst> = clouds.iter().flat_map(|c| [*c, *c]).collect();
+            q.write_buffer(&self.cloud_buf, 0, bytemuck::cast_slice(&doubled));
+            self.cloud_count = clouds.len() as u32;
+            self.cloud_plan = Some(plan_key);
+            self.cloud_force = true;
         }
         if n > 0 && (resized || self.cloud_force || self.cloud_stale(&globals)) {
             self.draw_clouds(n);
@@ -370,10 +535,15 @@ impl SkyPass {
                 })],
                 ..Default::default()
             });
-            pass.set_pipeline(&self.cloud_pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_vertex_buffer(0, self.instances.slice(..));
-            pass.draw(0..6, i as u32..i as u32 + 1);
+            if self.cloud_count > 0 {
+                pass.set_pipeline(&self.cloud_pipeline);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(1, &self.empty_bg, &[]);
+                pass.set_bind_group(2, &self.sprite_bg, &[(i * MON_STRIDE) as u32]);
+                pass.set_vertex_buffer(0, self.cloud_buf.slice(..));
+                // Two copies of every cloud (see vs_sprite): instance 2k and 2k+1 share data k.
+                pass.draw(0..6, 0..self.cloud_count * 2);
+            }
         }
         self.gpu.queue.submit(Some(enc.finish()));
     }
@@ -382,12 +552,27 @@ impl SkyPass {
 fn build_pipelines(
     gpu: &Gpu,
     layouts: &[&wgpu::BindGroupLayout],
+    empty: &wgpu::BindGroupLayout,
+    sprites: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
     wgsl: &str,
 ) -> Result<(wgpu::RenderPipeline, wgpu::RenderPipeline), String> {
-    let main = build_pipeline(gpu, layouts, format, wgsl, "vs", "fs", "sky")?;
-    // The cloud pass only reads the globals (group 0).
-    let clouds = build_pipeline(gpu, &layouts[..1], wgpu::TextureFormat::Rgba16Float, wgsl, "vs_cloud", "fs_cloud", "clouds")?;
+    let main = build_pipeline(gpu, layouts, format, wgsl, "vs", "fs", "sky", None)?;
+    // The cloud pass: globals, nothing in group 1, and the sprite atlas with the monitor's rectangle.
+    let premultiplied = wgpu::BlendState {
+        color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+        alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+    };
+    let clouds = build_pipeline(
+        gpu,
+        &[layouts[0], empty, sprites],
+        wgpu::TextureFormat::Rgba16Float,
+        wgsl,
+        "vs_sprite",
+        "fs_sprite",
+        "clouds",
+        Some(premultiplied),
+    )?;
     Ok((main, clouds))
 }
 
@@ -399,6 +584,7 @@ fn build_pipeline(
     vs: &str,
     fs: &str,
     label: &str,
+    blend: Option<wgpu::BlendState>,
 ) -> Result<wgpu::RenderPipeline, String> {
     let device = &gpu.device;
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -428,7 +614,7 @@ fn build_pipeline(
             module: &module,
             entry_point: Some(fs),
             compilation_options: Default::default(),
-            targets: &[Some(format.into())],
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
