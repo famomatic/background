@@ -139,7 +139,7 @@ fn from_linear(v: f32) -> f32 {
 
 /// (sun elevation in degrees, sky colour near the horizon).
 pub const SKY_HORIZON: &[(f32, u32)] = &[
-    (-18.0, 0x121a4a), // night: deep indigo
+    (-18.0, 0x0c1238), // night: deep indigo
     (-12.0, 0x232a7a),
     (-6.0, 0x6a4fb0),  // blue hour: violet
     (-1.0, 0xe2508c),  // civil twilight: magenta-rose
@@ -151,8 +151,8 @@ pub const SKY_HORIZON: &[(f32, u32)] = &[
 
 /// Sky colour straight overhead.
 pub const SKY_ZENITH: &[(f32, u32)] = &[
-    (-18.0, 0x040b2c),
-    (-12.0, 0x0a1856),
+    (-18.0, 0x030820),
+    (-12.0, 0x0a1854),
     (-6.0, 0x23308a),
     (-1.0, 0x4a3f9a),
     (1.0, 0x3f56b0),
@@ -174,8 +174,8 @@ pub const SKY_GLOW: &[(f32, u32)] = &[
 
 /// Lit side of the clouds (faces the sun).
 pub const CLOUD_LIT: &[(f32, u32)] = &[
-    (-18.0, 0x4a58a8),
-    (-10.0, 0x7a70c8),
+    (-18.0, 0x2c3878),
+    (-10.0, 0x6860b8),
     (-4.0, 0xff8fb4),
     (0.0, 0xffa872),
     (5.0, 0xffd8a8),
@@ -185,7 +185,7 @@ pub const CLOUD_LIT: &[(f32, u32)] = &[
 
 /// Shaded side of the clouds: cool blue-grey.
 pub const CLOUD_SHADE: &[(f32, u32)] = &[
-    (-18.0, 0x101a5c),
+    (-18.0, 0x0a1040),
     (-10.0, 0x1c2674),
     (-4.0, 0x4a3f9a),
     (0.0, 0x5a4aa0),
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn sky_is_continuous_and_clamped() {
-        assert_eq!(sky_horizon(-90.0).to_u8(), Rgb::from_hex(0x121a4a).to_u8());
+        assert_eq!(sky_horizon(-90.0).to_u8(), Rgb::from_hex(0x0c1238).to_u8());
         assert_eq!(sky_horizon(90.0).to_u8(), Rgb::from_hex(0x74bcf4).to_u8());
         let mut prev = sky_horizon(-20.0).to_oklab();
         let mut el = -20.0;

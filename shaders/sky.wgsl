@@ -171,12 +171,13 @@ fn density(pos: vec2<f32>) -> vec2<f32> {
     // Big masses from the noise, round "cauliflower" lobes on top of them from the puffs.
     // (only on top of an existing mass: lobes on the cloud, not clouds out of nothing)
     let b = puffs(u * 3.6);
-    let v = n + vec2<f32>(0.24 * b) * smoothstep(vec2<f32>(0.34), vec2<f32>(0.6), n);
+    let lobe = 0.24 * (1.0 - smoothstep(0.5, 0.9, h));     // none up high: no towers in the zenith
+    let v = n + vec2<f32>(lobe * b) * smoothstep(vec2<f32>(0.34), vec2<f32>(0.6), n);
     return v * sh.y + vec2<f32>(sh.x);
 }
 
-fn lobed(n: f32, b: f32) -> f32 {
-    return n + 0.24 * b * smoothstep(0.34, 0.6, n);
+fn lobed(n: f32, b: f32, h: f32) -> f32 {
+    return n + 0.24 * (1.0 - smoothstep(0.5, 0.9, h)) * b * smoothstep(0.34, 0.6, n);
 }
 
 fn density_low(pos: vec2<f32>) -> f32 {
@@ -185,7 +186,7 @@ fn density_low(pos: vec2<f32>) -> f32 {
     let h = pos.y * g.win.w / 60.0;
     let u = vec2<f32>((pos.x + g.params.w) / cell, pos.y / cell * 1.35);
     let sh = shape(h);
-    return lobed(fbm_low(u, cells), puffs(u * 3.6)) * sh.y + sh.x;
+    return lobed(fbm_low(u, cells), puffs(u * 3.6), h) * sh.y + sh.x;
 }
 
 fn cloud_color(pos: vec2<f32>, d: vec2<f32>) -> vec3<f32> {
@@ -424,7 +425,7 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
         let band = exp(-across * across * 14.0);
         let haze = vnoise(vec2<f32>(pos.x * 0.07, pos.y * 0.11), 100000) * 0.6 + vnoise(vec2<f32>(pos.x * 0.21 + 9.0, pos.y * 0.33), 100000) * 0.4;
         let milky = band * smoothstep(0.25, 0.85, haze) * smoothstep(0.0, 8.0, pos.y);
-        col = col + mix(vec3<f32>(0.10, 0.18, 0.46), vec3<f32>(0.40, 0.22, 0.62), haze) * milky * 0.55 * g.params.x;
+        col = col + mix(vec3<f32>(0.10, 0.18, 0.46), vec3<f32>(0.40, 0.22, 0.62), haze) * milky * 0.40 * g.params.x;
         col = col + stars(pos, px) * g.params.x;
     }
     if (g.moon.z > 0.001) {
