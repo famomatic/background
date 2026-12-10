@@ -58,7 +58,7 @@ fn albedo(kind: u32, v: u32) -> vec3<f32> {
         }
         case 5u: { return hex(0x35759fu); }  // water
         case 6u: { if (v == 1u) { return hex(0x477f4cu); } return hex(0x2c5a3bu); } // foliage
-        case 7u: { return hex(0xcab68cu); }  // road
+        case 7u: { if (v == 1u) { return hex(0x3d4150u); } return hex(0xcab68cu); }  // road / bridge asphalt
         case 8u: { if (v == 1u) { return hex(0x2e2a2eu); } return hex(0x4a3a30u); } // trunk / pole
         case 9u: { // hulls and ship parts
             switch v {

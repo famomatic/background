@@ -16,6 +16,7 @@ pub fn generate(p: &SceneParams) -> GroundScene {
     g.side_hills();
     g.water();
     g.city();
+    g.bridge();
     g.foreground();
     g.trees();
     GroundScene { vertices: g.mesh.v, tallest_top: g.tallest_top, building_count: g.buildings, lake_top: g.lake_top }
@@ -439,6 +440,65 @@ impl Gen {
         }
     }
 
+    /// A road bridge from the foreground across the lake to the city: deck, side girders, railings
+    /// and lamp posts, in perspective (it narrows toward the far shore).
+    fn bridge(&mut self) {
+        let (ae, top) = (self.ae, self.lake_top);
+        if top <= 0.0 {
+            return;
+        }
+        let deck = Attr::flat(mat(kind::ROAD, 1), slope_normal(0.0));
+        let girder = Attr::flat(mat(kind::STEEL, 0), [0.0, 0.0]);
+        let rail = Attr::flat(mat(kind::STEEL, 2), [0.0, 0.0]);
+        let lamp = Attr::flat(mat(kind::LAMP, 0), [0.0, 0.0]);
+        let (fx, nx) = (self.anchor_x + 0.05 * ae, self.anchor_x + 0.20 * ae); // centre x at the far and near end
+        let n = 24;
+        let at = |t: f32| {
+            let y = top + (1.06 - top) * t.powf(1.25);
+            let x = fx + (nx - fx) * t.powf(1.25);
+            let half = 0.010 + 0.085 * t.powf(1.25);
+            let depth = 0.55 + 0.40 * t;
+            (x, y, half, depth)
+        };
+        let mut prev = at(0.0);
+        for i in 1..=n {
+            let cur = at(i as f32 / n as f32);
+            let (px, py, ph, pd) = prev;
+            let (x, y, h, d) = cur;
+            // Girder: the dark face of the deck's edge, below it.
+            let g0 = ph * 0.22;
+            let g1 = h * 0.22;
+            self.mesh.quad([[px - ph, py], [px + ph, py], [x + h, y], [x - h, y]], [pd, pd, d, d], deck);
+            self.mesh.quad([[px - ph, py], [px + ph, py], [x + h, y], [x - h, y]], [pd, pd, d, d], deck);
+            self.mesh.quad([[px - ph, py], [px + ph, py], [px + ph, py + g0], [px - ph, py + g0]], [pd; 4], girder);
+            self.mesh.quad([[px - ph, py + g0], [px + ph, py + g0], [x + h, y + g1], [x - h, y + g1]], [pd, pd, d, d], girder);
+            // Railings: thin walls along both edges.
+            let rh = ph * 0.34;
+            let rh2 = h * 0.34;
+            for side in [-1.0f32, 1.0] {
+                self.mesh.quad(
+                    [[px + side * ph, py - rh], [px + side * ph * 0.97, py - rh], [x + side * h * 0.97, y - rh2], [x + side * h, y - rh2]],
+                    [pd, pd, d, d],
+                    rail,
+                );
+            }
+            // A lamp post every third segment.
+            if i % 3 == 0 {
+                for side in [-1.0f32, 1.0] {
+                    let (lx, ly, lh) = (x + side * h, y, h * 0.9);
+                    self.mesh.quad(
+                        [[lx - h * 0.04, ly - lh], [lx + h * 0.04, ly - lh], [lx + h * 0.04, ly], [lx - h * 0.04, ly]],
+                        [d; 4],
+                        rail,
+                    );
+                    let sz = h * 0.035 + 0.0006;
+                    self.mesh.quad([[lx - sz, ly - lh - sz], [lx + sz, ly - lh - sz], [lx + sz, ly - lh + sz], [lx - sz, ly - lh + sz]], [d; 4], lamp);
+                }
+            }
+            prev = cur;
+        }
+    }
+
     fn foreground(&mut self) {
         let a = self.aspect;
         let seed = self.p.seed.wrapping_add(1300);
@@ -539,6 +599,20 @@ mod tests {
         // Every building stands on the far shore: its foot is above the lake's top edge.
         let city_bottom = g.vertices.iter().filter(|v| v.material >> 4 == kind::WALL).map(|v| v.pos[1]).fold(0.0, f32::max);
         assert!(city_bottom <= g.lake_top + 0.005, "city reaches {city_bottom}, lake starts {}", g.lake_top);
+    }
+
+    #[test]
+    fn a_bridge_crosses_the_lake_and_narrows_toward_the_city() {
+        let g = scene(SceneParams::default());
+        let deck: Vec<&Vertex> = g.vertices.iter().filter(|v| v.material == (kind::ROAD << 4 | 1)).collect();
+        assert!(deck.len() > 50, "{} deck vertices", deck.len());
+        let (top, bottom) = (deck.iter().map(|v| v.pos[1]).fold(f32::MAX, f32::min), deck.iter().map(|v| v.pos[1]).fold(0.0, f32::max));
+        assert!((top - g.lake_top).abs() < 0.01 && bottom > 1.0, "deck spans {top}..{bottom}");
+        let width_at = |y0: f32, y1: f32| {
+            let xs: Vec<f32> = deck.iter().filter(|v| v.pos[1] >= y0 && v.pos[1] <= y1).map(|v| v.pos[0]).collect();
+            xs.iter().cloned().fold(f32::MIN, f32::max) - xs.iter().cloned().fold(f32::MAX, f32::min)
+        };
+        assert!(width_at(0.97, 1.1) > width_at(g.lake_top, g.lake_top + 0.03) * 3.0, "no perspective");
     }
 
     #[test]
