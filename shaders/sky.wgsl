@@ -271,6 +271,15 @@ fn moon_layer(pos: vec2<f32>, px: f32, base: vec3<f32>) -> vec3<f32> {
     return mix(col, moon_col, edge * g.moon.z);
 }
 
+// Milky Way and stars (added to the sky), already scaled by how dark it is.
+fn night_sky(pos: vec2<f32>, px: f32) -> vec3<f32> {
+    let across = (pos.x * 0.55 - pos.y * 0.85) / g.dims.x * 3.0 - 0.25;
+    let band = exp(-across * across * 14.0);
+    let haze = vnoise(vec2<f32>(pos.x * 0.07, pos.y * 0.11), 100000) * 0.6 + vnoise(vec2<f32>(pos.x * 0.21 + 9.0, pos.y * 0.33), 100000) * 0.4;
+    let milky = band * smoothstep(0.25, 0.85, haze) * smoothstep(0.0, 8.0, pos.y);
+    return (mix(vec3<f32>(0.10, 0.18, 0.46), vec3<f32>(0.40, 0.22, 0.62), haze) * milky * 0.40 + stars(pos, px)) * g.params.x;
+}
+
 @fragment
 fn fs(i: VsOut) -> @location(0) vec4<f32> {
     let pos = vec2<f32>(i.sky.x + i.uv.x * i.sky.z, i.sky.y - i.uv.y * i.sky.w);
@@ -296,13 +305,7 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
     // Stars, then the bodies, all behind the clouds.
     // (uniform branches: skip the work of whatever is not up)
     if (g.params.x > 0.001) {
-        // A faint Milky Way: a slanted band of blue and violet haze with dust lanes.
-        let across = (pos.x * 0.55 - pos.y * 0.85) / g.dims.x * 3.0 - 0.25;
-        let band = exp(-across * across * 14.0);
-        let haze = vnoise(vec2<f32>(pos.x * 0.07, pos.y * 0.11), 100000) * 0.6 + vnoise(vec2<f32>(pos.x * 0.21 + 9.0, pos.y * 0.33), 100000) * 0.4;
-        let milky = band * smoothstep(0.25, 0.85, haze) * smoothstep(0.0, 8.0, pos.y);
-        col = col + mix(vec3<f32>(0.10, 0.18, 0.46), vec3<f32>(0.40, 0.22, 0.62), haze) * milky * 0.40 * g.params.x;
-        col = col + stars(pos, px) * g.params.x;
+        col = col + night_sky(pos, px);
     }
     if (g.moon.z > 0.001) {
         col = moon_layer(pos, px, col);
@@ -340,18 +343,52 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
         let inf = textureSampleLevel(lit, lit_s, i.uv, 2, 0.0);
         var guv = i.uv;
         var shimmer = 1.0;
-        if (inf.b > 0.1) {
-            // Lake: the baked reflection is seen through moving ripples (two drifting noise
-            // layers; wider and stronger toward the viewer, fine and faint near the far shore).
+        let is_lake = inf.b > 0.05;
+        var ruv = i.uv;
+        if (is_lake) {
+            // Lake: the baked reflection is seen through moving ripples. Irregular on purpose:
+            // the noise is domain-warped, calm and rough patches drift across the water, and the
+            // two layers move at different speeds, so no regular pattern ever shows.
             let t = g.win.z;
-            let q = inf.b;
-            let w1 = vnoise(vec2<f32>(i.uv.x * 34.0 + t * 0.30, i.uv.y * 210.0 - t * 0.55), 4096);
-            let w2 = vnoise(vec2<f32>(i.uv.x * 71.0 - t * 0.21, i.uv.y * 330.0 + t * 0.40), 4096);
-            guv = i.uv + vec2<f32>(((w1 - 0.5) * 1.6 + (w2 - 0.5) * 0.9) * 0.0032 * q, (w2 - 0.5) * 0.0016 * q);
-            shimmer = 0.93 + 0.14 * w2 + 0.10 * smoothstep(0.72, 0.95, w1);
+            let dyuv = (inf.b - 0.1) / 0.9 * 0.5;                   // how far below the shore
+            let q = 0.2 + 0.8 * clamp(dyuv / 0.3, 0.0, 1.0);
+            let warp = vnoise(vec2<f32>(i.uv.x * 9.0 + t * 0.07, i.uv.y * 45.0 - t * 0.12), 4096) - 0.5;
+            let warp2 = vnoise(vec2<f32>(i.uv.x * 13.0 - t * 0.05, i.uv.y * 60.0 + t * 0.09), 4096) - 0.5;
+            let rough = smoothstep(0.15, 0.85, vnoise(vec2<f32>(i.uv.x * 4.5 - t * 0.04, i.uv.y * 24.0 + t * 0.06), 4096));
+            let gust = 0.55 + 0.45 * sin(t * 0.23 + i.uv.x * 3.0) * sin(t * 0.11 + 1.7);
+            let w1 = vnoise(vec2<f32>(i.uv.x * 34.0 + t * 0.30 + warp * 7.0, i.uv.y * 210.0 - t * 0.55 + warp2 * 40.0), 4096);
+            let w2 = vnoise(vec2<f32>(i.uv.x * 71.0 - t * 0.21 + warp2 * 9.0, i.uv.y * 330.0 + t * 0.40 - warp * 55.0), 4096);
+            let amp = q * (0.30 + 1.15 * rough) * gust;
+            let rip = vec2<f32>(((w1 - 0.5) * 1.6 + (w2 - 0.5) * 0.9) * 0.0032 * amp, (w2 - 0.5) * 0.0016 * amp);
+            guv = i.uv + rip;
+            ruv = vec2<f32>(guv.x, guv.y - 2.5 * dyuv);            // where the water mirrors
+            shimmer = 0.93 + 0.14 * w2 + 0.12 * smoothstep(0.70, 0.95, w1) * (0.4 + rough);
         }
         let gl = textureSampleLevel(lit, lit_s, guv, 0, 0.0);
         col = mix(col, gl.rgb * shimmer, gl.a);
+        if (is_lake) {
+            // The sky as the water mirrors it: stars, the Milky Way, the moon, the sun and the clouds,
+            // only where the mirrored spot is sky (not buildings or hills).
+            let src = textureSampleLevel(lit, lit_s, ruv, 0, 0.0);
+            // Behind a building the water still shows a little of the sky, more so farther from the
+            // shore, where the ripples blur the city's reflection.
+            let sky_here = mix(1.0 - src.a, 1.0, 0.55 * smoothstep(0.02, 0.18, (inf.b - 0.1) / 0.9 * 0.5));
+            let open_sky = sky_here * 0.62 * smoothstep(0.0, 0.03, i.uv.y - ruv.y);
+            if (open_sky > 0.001) {
+                let rpos = vec2<f32>(i.sky.x + ruv.x * i.sky.z, i.sky.y - ruv.y * i.sky.w);
+                let rpx = px * 1.5;
+                var rc = col;
+                if (g.params.x > 0.001) { rc = rc + night_sky(rpos, rpx); }
+                if (g.moon.z > 0.001) { rc = moon_layer(rpos, rpx, rc); }
+                if (g.sun.z > 0.001) {
+                    let sd = distance(rpos, g.sun.xy) / 1.5;
+                    rc = mix(rc, mix(g.sun_col.rgb * 1.5, vec3<f32>(1.0, 0.88, 0.6), 0.5), (1.0 - smoothstep(0.9, 1.4, sd)) * g.sun.z);
+                }
+                let rcl = textureSampleLevel(clouds, lit_s, ruv + vec2<f32>(g.dims.w / i.sky.z, 0.0), 0.0);
+                rc = rc * (1.0 - rcl.a) + rcl.rgb;
+                col = mix(col, rc, open_sky);
+            }
+        }
         // Lit windows and lamps, flickering with the music.
         let em = textureSampleLevel(lit, lit_s, i.uv, 1, 0.0);
         col = col + em.rgb * window_gain(em.a);

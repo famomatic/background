@@ -292,7 +292,7 @@ fn lake_reflect(p: vec2<i32>, dims: vec2<i32>, base: vec3<f32>) -> vec3<f32> {
     let rip = 0.0; // the ripples are animated in the sky pass
     var acc = vec3<f32>(0.0);
     for (var k = 0; k < 3; k = k + 1) {
-        let sy = axis - dy * 0.96 - f32(k) * 3.0 * px;
+        let sy = axis - dy * 1.5 - f32(k) * 3.0 * px;
         acc = acc + reflected(vec2<i32>(i32(f32(p.x) + rip), i32(sy)), dims, axis);
     }
     let refl = acc / 3.0;
@@ -320,10 +320,11 @@ struct LitOut {
 fn info_at(p: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
     let kind = load_mat(p, dims) >> 4u;
     let flat_ground = kind == 2u || kind == 7u || kind == 11u || kind == 5u;
-    // b: lake water, 0.2 at the far shore up to 1 near the viewer (the sky pass ripples it).
+    // b: lake water, 0.1 at the far shore growing with the distance below it (0.5 of the picture
+    // height = 1.0): the sky pass ripples the water and mirrors the sky about the shore.
     var lake = 0.0;
     if (L.wx.z > 0.0 && load_mat(p, dims) == (5u << 4u | 1u)) {
-        lake = 0.2 + 0.8 * clamp((f32(p.y) - L.wx.z * f32(dims.y)) / (0.3 * f32(dims.y)), 0.0, 1.0);
+        lake = 0.1 + 0.9 * clamp((f32(p.y) - L.wx.z * f32(dims.y)) / (0.5 * f32(dims.y)), 0.0, 1.0);
     }
     return vec4<f32>(select(0.0, 1.0, flat_ground), load_depth(p, dims), lake, 1.0);
 }
