@@ -337,15 +337,27 @@ fn fs(i: VsOut) -> @location(0) vec4<f32> {
 
     // Ground: the baked and lit scene on monitors that hold the horizon; a flat fill elsewhere.
     if (i.flags.x > 0.5) {
-        let gl = textureSampleLevel(lit, lit_s, i.uv, 0, 0.0);
-        col = mix(col, gl.rgb, gl.a);
+        let inf = textureSampleLevel(lit, lit_s, i.uv, 2, 0.0);
+        var guv = i.uv;
+        var shimmer = 1.0;
+        if (inf.b > 0.1) {
+            // Lake: the baked reflection is seen through moving ripples (two drifting noise
+            // layers; wider and stronger toward the viewer, fine and faint near the far shore).
+            let t = g.win.z;
+            let q = inf.b;
+            let w1 = vnoise(vec2<f32>(i.uv.x * 34.0 + t * 0.30, i.uv.y * 210.0 - t * 0.55), 4096);
+            let w2 = vnoise(vec2<f32>(i.uv.x * 71.0 - t * 0.21, i.uv.y * 330.0 + t * 0.40), 4096);
+            guv = i.uv + vec2<f32>(((w1 - 0.5) * 1.6 + (w2 - 0.5) * 0.9) * 0.0032 * q, (w2 - 0.5) * 0.0016 * q);
+            shimmer = 0.93 + 0.14 * w2 + 0.10 * smoothstep(0.72, 0.95, w1);
+        }
+        let gl = textureSampleLevel(lit, lit_s, guv, 0, 0.0);
+        col = mix(col, gl.rgb * shimmer, gl.a);
         // Lit windows and lamps, flickering with the music.
         let em = textureSampleLevel(lit, lit_s, i.uv, 1, 0.0);
         col = col + em.rgb * window_gain(em.a);
         // Rain hitting flat ground (not trees or buildings), sized by distance.
         if (g.fx.x > 0.5 && g.fx.x < 1.5) {
-            let inf = textureSampleLevel(lit, lit_s, i.uv, 2, 0.0);
-            if (inf.r > 0.99 && gl.a > 0.5) {
+            if (inf.r > 0.99 && gl.a > 0.5 && inf.b < 0.1) {
                 col = col + vec3<f32>(0.7, 0.78, 0.9) * splash(pos, px, inf.g) * (0.25 + 0.5 * inf.g);
             }
         }

@@ -470,6 +470,10 @@ impl ApplicationHandler for App {
                 _ => f64::MAX,
             }
             .min(if self.audio_busy { 1.0 / music } else { f64::MAX }) };
+            // Moving ripples on the lake: a steady, modest rate (lower when presenting across GPUs).
+            let water = self.cfg.display.water_fps;
+            let by_water = if self.on_battery || water == 0 { f64::MAX } else { 1.0 / (if self.cross_gpu { water.min(12) } else { water }) as f64 };
+            let by_fx = by_fx.min(by_water);
             let fps = if self.on_battery { self.cfg.display.battery_fps.min(self.cfg.display.fps) } else { self.cfg.display.fps };
             let interval = Duration::from_secs_f64((1.0 / fps.max(1) as f64).max(by_motion.min(by_fx)));
             self.next_frame = (self.next_frame + interval).max(now);
